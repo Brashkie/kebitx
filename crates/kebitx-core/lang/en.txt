@@ -262,3 +262,7 @@ Block types
 Entity types
 Block entity types
 Amount
+Java world
+A saved world, with no packs to check: inspect it to see what it holds.
+Edition: {0}
+Size: {0} on disk; unpacked, terrain {1}, entities {2}; players {3}

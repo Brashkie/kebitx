@@ -88,6 +88,8 @@ pub struct ClassFile {
     pub classes: Vec<String>,
     /// Class annotations, visible and invisible (Mixin's are invisible).
     pub annotations: Vec<Annotation>,
+    /// The text constants the code uses: what the game names.
+    pub strings: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -98,6 +100,8 @@ enum Const {
     Ref(RefKind, u16, u16),
     /// CONSTANT_Integer: what an `int` or `boolean` annotation value points to.
     Int(i32),
+    /// CONSTANT_String: a text the code uses.
+    Str(u16),
     /// Integer, Float, String, MethodHandle, ... and the second slot of a
     /// Long or Double: nothing the analysis reads.
     Other,
@@ -198,7 +202,8 @@ pub fn parse(bytes: &[u8]) -> R<ClassFile> {
                 pool.push(Const::Other);
                 Const::Other
             }
-            8 | 16 | 19 | 20 => {
+            8 => Const::Str(r.u16()?),
+            16 | 19 | 20 => {
                 r.bytes(2)?;
                 Const::Other
             }
@@ -234,6 +239,7 @@ pub fn parse(bytes: &[u8]) -> R<ClassFile> {
 
     let mut refs = Vec::new();
     let mut classes = Vec::new();
+    let mut strings = Vec::new();
     for c in &pool.0 {
         match c {
             Const::Ref(kind, class, nat) => {
@@ -252,6 +258,7 @@ pub fn parse(bytes: &[u8]) -> R<ClassFile> {
                     classes.push(e.to_string());
                 }
             }
+            Const::Str(n) => strings.push(pool.utf8(*n)?.to_string()),
             _ => {}
         }
     }
@@ -266,6 +273,7 @@ pub fn parse(bytes: &[u8]) -> R<ClassFile> {
         refs,
         classes,
         annotations,
+        strings,
     })
 }
 

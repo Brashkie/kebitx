@@ -27,7 +27,10 @@ const USAGE: &str = "usage:
   kebitx repair <pack_or_world_path> [--fix case,unused] [--apply]
   kebitx repair <mods_folder> [--fix duplicates,incompatible] [--apply] [--game <version>]
   kebitx repair --undo <backup_folder>
-  kebitx world <bedrock_world_folder> [--all]
+  kebitx world <bedrock_or_java_world_folder> [--all]
+  kebitx convert <bedrock_world_folder> --to <new_folder> [--all] [--strict] [--only-proven]
+                 [--no-entities] [--no-block-entities] [--config <settings_file>]
+  kebitx blocks [--all] [--pairs] [--states] [--world <folder>] [--java-report <blocks.json>] [--table <file>] [--save <file>]
   kebitx compare <before> <after> [--all]
   kebitx migrate <java_pack_folder_or_jar> [--out <new_folder>] [--all]
   kebitx catalog [--list stems|flipbooks|tiles|sounds]
@@ -52,6 +55,8 @@ fn main() {
         Some("build") => exit(run_build(&args[2..])),
         Some("repair") => exit(run_repair(&args[2..])),
         Some("world") => exit(run_world(&args[2..])),
+        Some("blocks") => exit(run_blocks(&args[2..])),
+        Some("convert") => exit(run_convert(&args[2..])),
         Some("compare") => exit(run_compare(&args[2..])),
         Some("migrate") => exit(run_migrate(&args[2..])),
         Some("catalog") => exit(run_catalog(&args[2..])),
@@ -91,6 +96,11 @@ fn main() {
                 VanillaCatalog::discover().unwrap_or_else(VanillaCatalog::empty)
             });
 
+            if kebitx_world::java::is_world(root) {
+                eprintln!("{path}: a saved Java world, with no packs to check.");
+                eprintln!("To see what it holds: kebitx world \"{path}\"");
+                exit(2);
+            }
             if holds_nothing(root) {
                 eprintln!("{path}: no pack, world or mods here.");
                 eprintln!(
@@ -827,14 +837,864 @@ fn run_compare(args: &[String]) -> i32 {
 /// failed, 2 usage.
 /// `kebitx repair <mods folder>`: preview by default; `--apply` takes the
 /// jars out, analyses again and keeps the result only if strictly better.
-/// What a Bedrock world has saved. Reads, and never writes.
+/// Bedrock says a height it cannot mean when the game is to find one: Java then looks from here.
+fn spawn_of(world: &kebitx_world::bedrock::World) -> [i32; 3] {
+    let [x, y, z] = world.spawn.unwrap_or([0, 64, 0]);
+    [x, if (-64..320).contains(&y) { y } else { 64 }, z]
+}
+
+/// A Bedrock world's terrain as a new Java world: only ever in a new folder.
+/// `kebitx convert <java_world> --to <new> --template <bedrock_world>`: a Java world's terrain,
+/// as a new Bedrock world on a template the game made.
+fn run_convert_to_bedrock(args: &[String]) -> i32 {
+    use kebitx_migrate::{blocks, learned, states, to_bedrock};
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+    };
+    let (Some(source), Some(to), Some(template)) =
+        (args.first(), value("--to"), value("--template"))
+    else {
+        eprintln!(
+            "usage: kebitx convert <java_world_folder> --to <new_folder> --template <bedrock_world_folder> [--strict] [--all]\n  the template: a new world made by Bedrock itself, flat or not; it is only read"
+        );
+        return 2;
+    };
+    let strict = args.iter().any(|a| a == "--strict");
+    let show_all = args.iter().any(|a| a == "--all");
+    let (source, to, template) = (Path::new(source), Path::new(to), Path::new(template));
+    let Some(install) = kebitx_core::vanilla::install_dir() else {
+        eprintln!(
+            "Bedrock's own files are needed: the game is not installed, or set KEBITX_BEDROCK_DIR"
+        );
+        return 2;
+    };
+    let Some(jar) = kebitx_migrate::JavaAssets::discover().and_then(|j| j.jar_in(None)) else {
+        eprintln!("Java's own files are needed: the game is not installed, or set KEBITX_JAVA_DIR");
+        return 2;
+    };
+    let lang = kebitx_migrate::lang::BedrockLang::from_install(&install);
+    let table = blocks::build(
+        &blocks::java_side(&jar),
+        &blocks::bedrock_side(&install, &lang.en),
+    );
+    let mut proofs = states::game_proofs(&install);
+    let kept = learned::Learned::embedded();
+    kept.apply_to(&mut proofs);
+    let mut java_props = states::java_props(&jar);
+    kept.extend_props(&mut java_props);
+    let state_table = states::StateTable::new(proofs, java_props);
+    let drops = to_bedrock::java_block_drops(&jar);
+    let target = to_bedrock::BedrockTarget {
+        blocks: &table,
+        states: &state_table,
+        learned: &kept,
+        drops: &drops,
+    };
+    let name = format!(
+        "{} (kebitx)",
+        source
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default()
+    );
+    let done = match to_bedrock::convert(source, to, template, &name, &target) {
+        Ok(done) => done,
+        Err(why) => {
+            eprintln!("{why}");
+            return 2;
+        }
+    };
+    let total = (done.proven + done.likely + done.partial + done.no_pair).max(1) as f64;
+    let share = |n: u64| n as f64 * 100.0 / total;
+    println!("{} -> {}, Bedrock", source.display(), to.display());
+    println!(
+        "  Written: {} chunks, {} parts, {:.1} MB",
+        done.chunks,
+        done.parts,
+        done.bytes as f64 / 1_048_576.0
+    );
+    println!("  Blocks, without air:");
+    for (label, n) in [
+        ("Block and states proven", done.proven),
+        ("Something resting on less", done.likely),
+        ("Right block, a state lost", done.partial),
+        ("No pair, left as air", done.no_pair),
+    ] {
+        println!("    {label:<30}{n:>14}  {:6.2} %", share(n));
+    }
+    println!("  With water inside: {}", done.wet);
+    if done.java_default > 0 {
+        println!(
+            "  In Java's default state, which is not known here: {} (Bedrock's most common state stands for it; counted above as resting on less)",
+            done.java_default
+        );
+    }
+    if done.other_dimensions > 0 {
+        println!(
+            "  Not written: {} parts of a dimension the template has no chunk of (open its nether or end once in Bedrock), or Bedrock has not",
+            done.other_dimensions
+        );
+    }
+    if done.above_roof > 0 {
+        println!(
+            "  Not written: {} blocks above y 127 in the nether, where Bedrock's ends",
+            done.above_roof
+        );
+    }
+    println!("  Not converted yet: what blocks hold, entities, biomes (the template's)");
+    let limit = if show_all { usize::MAX } else { 12 };
+    let ranked = |title: &str, counts: &std::collections::BTreeMap<String, u64>| {
+        if counts.is_empty() {
+            return;
+        }
+        let mut list: Vec<_> = counts.iter().collect();
+        list.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        println!("  {title}:");
+        for (k, n) in list.iter().take(limit) {
+            println!("    {n:>12}  {k}");
+        }
+        if list.len() > limit {
+            println!("    ... {} more (--all)", list.len() - limit);
+        }
+    };
+    ranked("Written on less than proof, by Java state", &done.less);
+    ranked("Left as air, no pair", &done.missing);
+    ranked("Java properties lost", &done.dropped);
+    println!(
+        "  Read back: {} blocks as meant, {} not",
+        done.verified, done.wrong
+    );
+    if done.wrong > 0 {
+        eprintln!("the world written does not read back as meant");
+        return 2;
+    }
+    let lost = done.partial + done.no_pair + done.above_roof > 0 || done.other_dimensions > 0;
+    if strict && lost {
+        eprintln!("--strict: something was lost, see above");
+        return 3;
+    }
+    0
+}
+
+fn run_convert(args: &[String]) -> i32 {
+    if args
+        .first()
+        .is_some_and(|a| kebitx_world::java::is_world(Path::new(a)))
+    {
+        return run_convert_to_bedrock(args);
+    }
+    use kebitx_migrate::{blocks, learned, states, terrain};
+    let show_all = args.iter().any(|a| a == "--all");
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+    };
+    let (Some(source), Some(to)) = (args.first().filter(|a| !a.starts_with("--")), value("--to"))
+    else {
+        eprintln!("usage: kebitx convert <bedrock_world_folder> --to <new_folder> [--all]");
+        return 2;
+    };
+    let (source, to) = (Path::new(source), Path::new(to));
+    if let Err(why) = terrain::check_paths(source, to) {
+        eprintln!("{why}");
+        return 2;
+    }
+    let Some(install) = kebitx_core::vanilla::install_dir() else {
+        eprintln!(
+            "Bedrock's own files are needed: the game is not installed, or set KEBITX_BEDROCK_DIR"
+        );
+        return 2;
+    };
+    let Some(jar) = kebitx_migrate::JavaAssets::discover().and_then(|j| j.jar_in(None)) else {
+        eprintln!("Java's own files are needed: the game is not installed, or set KEBITX_JAVA_DIR");
+        return 2;
+    };
+    let version_file = jar
+        .read("version.json")
+        .and_then(|b| kebitx_core::json::parse(&String::from_utf8_lossy(&b)).ok());
+    let data_version = version_file
+        .as_ref()
+        .and_then(|v| v.get("world_version"))
+        .and_then(|v| match v {
+            kebitx_core::json::Json::Num(n) => Some(*n as i32),
+            _ => None,
+        });
+    let Some(data_version) = data_version else {
+        eprintln!("{}: it does not say its world version", jar.id);
+        return 2;
+    };
+    // settings: a file, and then what the command line says
+    let mut options = match value("--config") {
+        None => terrain::ConvertOptions::default(),
+        Some(path) => match std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| terrain::ConvertOptions::parse(&text).map_err(|e| e.to_string()))
+        {
+            Ok(options) => options,
+            Err(why) => {
+                eprintln!("{path}: {why}");
+                return 2;
+            }
+        },
+    };
+    let flag = |name: &str| args.iter().any(|a| a == name);
+    options.strict |= flag("--strict");
+    options.only_proven |= flag("--only-proven");
+    options.entities &= !flag("--no-entities");
+    options.block_entities &= !flag("--no-block-entities");
+    // its name, seed and spawn: one small file, and not the whole world
+    let world = kebitx_world::bedrock::level_info(source);
+    let lang = kebitx_migrate::lang::BedrockLang::from_install(&install);
+    let table = blocks::build(
+        &blocks::java_side(&jar),
+        &blocks::bedrock_side(&install, &lang.en),
+    );
+    let mut proofs = states::game_proofs(&install);
+    let kept = learned::Learned::embedded();
+    kept.apply_to(&mut proofs);
+    let water_proven = kebitx_migrate::placed::water_proven(&kept.water);
+    let mut java_props = states::java_props(&jar);
+    kept.extend_props(&mut java_props);
+    let state_table = states::StateTable::new(proofs, java_props);
+    let items = kebitx_migrate::held::ItemTable::new(&jar, &lang.en);
+    let entity_types = kebitx_migrate::held::BlockEntityTypes::from_jar(&jar);
+    let loot = kebitx_migrate::held::java_loot_tables(&jar);
+    let entity_table = kebitx_migrate::beings::EntityTable::new(&jar, &lang.en);
+    let done = match terrain::convert(
+        source,
+        to,
+        &terrain::WorldInfo {
+            name: format!("{} (kebitx)", world.name),
+            data_version,
+            version: jar.id.clone(),
+            seed: world.seed.unwrap_or(0),
+            spawn: spawn_of(&world),
+        },
+        &terrain::Tables {
+            blocks: &table,
+            states: &state_table,
+            water_proven,
+            held: kebitx_migrate::held::Held {
+                blocks: &table,
+                items: &items,
+                types: &entity_types,
+                loot: &loot,
+                only_proven: options.only_proven,
+            },
+            entities: &entity_table,
+        },
+        &options,
+    ) {
+        Ok(done) => done,
+        Err(why) => {
+            eprintln!("{why}");
+            return 2;
+        }
+    };
+    let blocks_total = (done.proven + done.likely + done.partial + done.no_pair).max(1) as f64;
+    let share = |n: u64| n as f64 * 100.0 / blocks_total;
+    println!("{} -> {}, for Java {}", world.name, to.display(), jar.id);
+    println!(
+        "  Written: {} chunks, {} parts, {} region files, {:.1} MB",
+        done.chunks,
+        done.sections,
+        done.regions,
+        done.bytes as f64 / 1_048_576.0
+    );
+    println!("  Blocks, without air:");
+    println!(
+        "    Block and states proven       {:>14}  {:6.2} %",
+        done.proven,
+        share(done.proven)
+    );
+    println!(
+        "    Something resting on less     {:>14}  {:6.2} %",
+        done.likely,
+        share(done.likely)
+    );
+    println!(
+        "    Right block, a state lost     {:>14}  {:6.2} %",
+        done.partial,
+        share(done.partial)
+    );
+    println!(
+        "    No pair, left as air          {:>14}  {:6.2} %",
+        done.no_pair,
+        share(done.no_pair)
+    );
+    println!(
+        "  Read back: {} blocks compared, {} wrong, {} parts missing",
+        done.verified, done.wrong, done.missing_sections
+    );
+    let limit = if show_all { usize::MAX } else { 12 };
+    fn most(map: &std::collections::BTreeMap<String, u64>) -> Vec<(&String, &u64)> {
+        let mut list: Vec<(&String, &u64)> = map.iter().collect();
+        list.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        list
+    }
+    println!(
+        "  Water inside blocks: {} kept as waterlogged ({}), {} in blocks whose waterlogged is not known here",
+        done.waterlogged,
+        if water_proven {
+            "proven by the game's own structures"
+        } else {
+            "not proven yet: those rest on less"
+        },
+        done.water_not_held.values().sum::<u64>()
+    );
+    for (id, n) in most(&done.water_not_held).into_iter().take(limit) {
+        println!("    {n:>14}  {id}");
+    }
+    if !done.inside_lost.is_empty() {
+        println!(
+            "  Something else inside a block, which Java has no place for: {}",
+            done.inside_lost.values().sum::<u64>()
+        );
+        for (id, n) in most(&done.inside_lost).into_iter().take(limit) {
+            println!("    {n:>14}  {id}");
+        }
+    }
+    println!("  States lost, most first: {}", done.dropped.len());
+    for (state, n) in most(&done.dropped).into_iter().take(limit) {
+        println!("    {n:>14}  {state}");
+    }
+    println!("  Blocks left as air, most first: {}", done.missing.len());
+    for (id, n) in most(&done.missing).into_iter().take(limit) {
+        println!("    {n:>14}  {id}");
+    }
+    let h = &done.held;
+    let written: u64 = h.written.values().sum();
+    println!(
+        "  What blocks hold: {written} block entities written ({} read back), {} on a type that rests on its name",
+        done.held_read_back, h.inferred_type
+    );
+    println!(
+        "    {} items in them ({} resting on less), {} lost, {} written without what they carried",
+        h.items_written,
+        h.items_likely,
+        h.items_lost.values().sum::<u64>(),
+        h.item_data_lost
+    );
+    for (label, map) in [
+        ("Block entities lost, with what they held", &h.lost),
+        (
+            "Block entities written with part of what they held",
+            &h.partial,
+        ),
+        ("Items lost", &h.items_lost),
+        ("Loot tables Java has no table for", &h.loot_lost),
+    ] {
+        if map.is_empty() {
+            continue;
+        }
+        println!("    {label}: {}", map.values().sum::<u64>());
+        for (id, n) in most(map).into_iter().take(limit) {
+            println!("      {n:>12}  {id}");
+        }
+    }
+    if h.chests_joined + h.chests_left_single > 0 {
+        println!(
+            "    Double chests: {} halves joined, {} left single",
+            h.chests_joined, h.chests_left_single
+        );
+    }
+    if h.sign_style_lost + h.sign_lines_lost > 0 {
+        println!(
+            "    Signs: {} with a colour or glow not kept, {} with lines past the fourth",
+            h.sign_style_lost, h.sign_lines_lost
+        );
+    }
+    let b = &done.beings;
+    let written_beings: u64 = b.written.values().sum();
+    println!(
+        "  Entities: {written_beings} written ({} read back), {} on a pair that rests on less",
+        done.beings_read_back, b.likely
+    );
+    for (label, map) in [
+        ("Entities lost", &b.lost),
+        ("Entities written with part of what they were", &b.partial),
+    ] {
+        if map.is_empty() {
+            continue;
+        }
+        println!("    {label}: {}", map.values().sum::<u64>());
+        for (id, n) in most(map).into_iter().take(limit) {
+            println!("      {n:>12}  {id}");
+        }
+    }
+    println!("  Not converted: every biome (all plains)");
+    if done.other_dimensions > 0 {
+        println!("    {} parts in other dimensions", done.other_dimensions);
+    }
+    println!("  Open a copy in Java, never the original: converted worlds have opened in 26.3.");
+    let written_held: u64 = done.held.written.values().sum();
+    let broken = done.wrong > 0
+        || done.missing_sections > 0
+        || done.held_read_back != written_held
+        || done.beings_read_back != written_beings;
+    if broken {
+        eprintln!("What was written does not read back as it should.");
+        return 2;
+    }
+    // strict: anything lost, or resting on less, is a failure
+    let lost_anything = done.likely + done.partial + done.no_pair > 0
+        || !done.dropped.is_empty()
+        || !done.water_not_held.is_empty()
+        || !done.inside_lost.is_empty()
+        || done.held.lost_anything()
+        || done.held.inferred_type + done.held.items_likely > 0
+        || done.beings.lost_anything();
+    if done.water_left_unproven + done.held_skipped + done.beings_skipped > 0 {
+        println!(
+            "  Left out as asked: {} blocks left dry, their water not proven; {} block entities; {} entities",
+            done.water_left_unproven, done.held_skipped, done.beings_skipped
+        );
+    }
+    if options.strict && lost_anything {
+        eprintln!("--strict: not everything was converted as it was, as the report above says.");
+        return 3;
+    }
+    0
+}
+
+/// What the game's own conversions prove, and the rules learned from them.
+fn show_states(t: &kebitx_migrate::states::StateTable, limit: usize) {
+    println!();
+    println!(
+        "  States the game itself converted: {}, from {} pieces in both forms ({} left out with two answers)",
+        t.proofs.pairs.len(),
+        t.proofs.pieces,
+        t.proofs.disputed
+    );
+    let list = |p: &std::collections::BTreeMap<String, String>| {
+        p.iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    for (j, (b, n)) in t.proofs.pairs.iter().take(limit) {
+        println!(
+            "    {} [{}] -> {} [{}]  ({n})",
+            j.block,
+            list(&j.props),
+            b.block,
+            list(&b.props)
+        );
+    }
+    println!();
+    println!("  Rules learned from them: {}", t.rules.len());
+    for r in &t.rules {
+        let values: Vec<String> = r.values.iter().map(|(v, w)| format!("{v}={w}")).collect();
+        let blocks: std::collections::BTreeSet<&str> =
+            r.seen.iter().map(|(b, _)| b.as_str()).collect();
+        println!(
+            "    {} -> {}: {}  (on {} blocks)",
+            r.java_prop,
+            r.bedrock_state,
+            values.join(" "),
+            blocks.len()
+        );
+    }
+}
+
+/// A learned table, whole or not at all: a table cut in half would not read.
+fn save_table(file: &str, learned: &kebitx_migrate::learned::Learned) -> std::io::Result<()> {
+    let temporary = format!("{file}.tmp");
+    let saved = std::fs::write(&temporary, learned.write())
+        .and_then(|()| std::fs::rename(&temporary, file));
+    if saved.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    saved
+}
+
+/// Which block of one edition is which of the other, from both installed games; and
+/// with `--world`, how much of that world has a pair.
+fn run_blocks(args: &[String]) -> i32 {
+    use kebitx_migrate::blocks::{self, Verdict};
+    let show_all = args.iter().any(|a| a == "--all");
+    let world_path = args
+        .iter()
+        .position(|a| a == "--world")
+        .and_then(|i| args.get(i + 1));
+    let value_of = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+    };
+    let table_path = value_of("--table");
+    let save_path = value_of("--save");
+    // a table of states: the one that comes with kebitx, or the one asked for
+    let mut learned = match table_path {
+        None => kebitx_migrate::learned::Learned::embedded(),
+        Some(path) => match std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| kebitx_migrate::learned::Learned::parse(&text))
+        {
+            Ok(table) => table,
+            Err(why) => {
+                eprintln!("{path}: {why}");
+                return 2;
+            }
+        },
+    };
+    let report_path = value_of("--java-report");
+    if let Some(path) = report_path {
+        let added = std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| learned.add_java_report(&text));
+        match added {
+            Ok((defaults, values)) => println!(
+                "From Java's own block report: {defaults} default states and {values} property values not known before"
+            ),
+            Err(why) => {
+                eprintln!("{path}: {why}");
+                return 2;
+            }
+        }
+    }
+    if let Some(path) = save_path {
+        if (world_path.is_none() && report_path.is_none()) || !args.iter().any(|a| a == "--states")
+        {
+            eprintln!(
+                "--save needs --states, and --world or --java-report: a table is learned from what the game saved"
+            );
+            return 2;
+        }
+        // writing over a table is only for the one that was read
+        if Path::new(path).exists() && table_path != Some(path) {
+            eprintln!("{path} exists: add --table {path} to add to it");
+            return 2;
+        }
+    }
+    let Some(install) = kebitx_core::vanilla::install_dir() else {
+        eprintln!(
+            "Bedrock's own files are needed: the game is not installed, or set KEBITX_BEDROCK_DIR"
+        );
+        return 2;
+    };
+    let Some(jar) = kebitx_migrate::JavaAssets::discover().and_then(|j| j.jar_in(None)) else {
+        eprintln!("Java's own files are needed: the game is not installed, or set KEBITX_JAVA_DIR");
+        return 2;
+    };
+    let lang = kebitx_migrate::lang::BedrockLang::from_install(&install);
+    let java = blocks::java_side(&jar);
+    let bedrock = blocks::bedrock_side(&install, &lang.en);
+    let table = blocks::build(&java, &bedrock);
+    println!("Blocks, from both installed games:");
+    println!(
+        "  Java {} blocks, Bedrock {} blocks",
+        java.ids.len(),
+        bedrock.ids.len()
+    );
+    println!(
+        "  Proven   {:>5}  (two kinds of evidence agree: identifier, English name, picture)",
+        table.count(Verdict::Proven)
+    );
+    println!(
+        "  Likely   {:>5}  (one kind of evidence)",
+        table.count(Verdict::Likely)
+    );
+    println!(
+        "  Doubtful {:>5}  (the same identifier, and nothing else in common)",
+        table.count(Verdict::Doubtful)
+    );
+    println!("  Java only    {:>5}", table.java_only.len());
+    println!("  Bedrock only {:>5}", table.bedrock_only.len());
+    println!("  This says which block, and not yet its states.");
+    // every pair and its evidence, tab separated, to read or to process
+    if args.iter().any(|a| a == "--pairs") {
+        for p in &table.pairs {
+            println!(
+                "{}\t{}\t{:?}\tid={} name={} pic={}\t{}\t{}",
+                p.java,
+                p.bedrock,
+                p.verdict,
+                p.same_id as u8,
+                p.same_name as u8,
+                p.same_picture as u8,
+                java.names.get(&p.java).map_or("-", String::as_str),
+                bedrock.names.get(&p.bedrock).map_or("-", String::as_str),
+            );
+        }
+        return 0;
+    }
+    let limit = if show_all { usize::MAX } else { 12 };
+    let renamed: Vec<_> = table.pairs.iter().filter(|p| !p.same_id).collect();
+    println!();
+    println!("  Other identifier in each game: {}", renamed.len());
+    for p in renamed.iter().take(limit) {
+        println!("    {:32} {:32} {:?}", p.java, p.bedrock, p.verdict);
+    }
+    let lists: [(&str, Vec<String>); 3] = [
+        (
+            "Doubtful",
+            table
+                .pairs
+                .iter()
+                .filter(|p| p.verdict == Verdict::Doubtful)
+                .map(|p| p.java.clone())
+                .collect(),
+        ),
+        ("Java only", table.java_only.clone()),
+        ("Bedrock only", table.bedrock_only.clone()),
+    ];
+    for (title, list) in &lists {
+        println!();
+        println!("  {title}: {}", list.len());
+        for id in list.iter().take(limit) {
+            println!("    {id}");
+        }
+        if list.len() > limit {
+            println!("    ... and {} more (use --all)", list.len() - limit);
+        }
+    }
+    let want_states = args.iter().any(|a| a == "--states");
+    let mut state_table = want_states.then(|| {
+        use kebitx_migrate::states;
+        let mut proofs = states::game_proofs(&install);
+        learned.apply_to(&mut proofs);
+        println!();
+        println!(
+            "  States kept from worlds: {}, from {} of them, {} disputed",
+            learned.pairs.len(),
+            learned.worlds.len(),
+            learned.disputed.len()
+        );
+        let mut java_props = states::java_props(&jar);
+        learned.extend_props(&mut java_props);
+        states::StateTable::new(proofs, java_props)
+    });
+    if let (Some(t), None) = (&state_table, world_path) {
+        show_states(t, limit);
+    }
+    // a report alone: what it taught is all there is to keep
+    if let (None, Some(file)) = (world_path, save_path) {
+        if let Err(why) = save_table(file, &learned) {
+            eprintln!("{file}: {why}");
+            return 2;
+        }
+        println!("    Saved in {file}");
+    }
+    if let Some(path) = world_path {
+        let w = match kebitx_world::inspect(Path::new(path), &mut |_, _| true) {
+            Ok(Some(world)) => world,
+            Ok(None) => return 2,
+            Err(why) => {
+                eprintln!("{path}: {why}");
+                return 2;
+            }
+        };
+        if let (Some(t), true) = (&mut state_table, w.java) {
+            use kebitx_migrate::states;
+            let id = kebitx_migrate::learned::fingerprint(&w.name, w.seed);
+            let version = w.version.as_deref().unwrap_or("?");
+            let added = learned.add_java_world(&id, version, &w.block_states);
+            println!();
+            if added.already {
+                println!("  This Java world is in the table already: nothing added");
+            } else {
+                println!(
+                    "  From this Java world's palettes: {} values of Java's block properties not known before",
+                    added.new
+                );
+            }
+            let mut proofs = states::game_proofs(&install);
+            learned.apply_to(&mut proofs);
+            let mut java_props = states::java_props(&jar);
+            learned.extend_props(&mut java_props);
+            *t = states::StateTable::new(proofs, java_props);
+        }
+        if let (Some(t), false) = (&mut state_table, w.java) {
+            use kebitx_migrate::{placed, states};
+            match placed::learn(&install, Path::new(path), &w, &table, &t.java) {
+                Ok(found) => {
+                    println!();
+                    println!(
+                        "  In this world, the game's own structures: {} of {} found, in {} places, {} blocks compared",
+                        found.found, found.structures, found.placements, found.cells
+                    );
+                    println!(
+                        "    Turned placements: {}. States they and the others both answer: {}, with another answer: {}",
+                        found.turned_placements,
+                        found.turned_compared,
+                        found.turned_disagree.len()
+                    );
+                    for (java, a, b) in found.turned_disagree.iter().take(limit) {
+                        println!(
+                            "      {} {:?}: {:?} or {:?}",
+                            java.block, java.props, a.props, b.props
+                        );
+                    }
+                    println!(
+                        "    States learned from them: {}, left out for having no clear answer: {}",
+                        found.pairs.len(),
+                        found.disputed
+                    );
+                    let water: Vec<String> = found
+                        .water
+                        .iter()
+                        .map(|((value, wet), n)| {
+                            format!(
+                                "waterlogged={value} {} {n}",
+                                if *wet { "wet" } else { "dry" }
+                            )
+                        })
+                        .collect();
+                    println!(
+                        "    Water inside, against Java's waterlogged: {} ({})",
+                        water.join(", "),
+                        if placed::water_proven(&found.water) {
+                            "proven"
+                        } else {
+                            "not proven"
+                        }
+                    );
+                    let id = kebitx_migrate::learned::fingerprint(&w.name, w.seed);
+                    let version = w.version.as_deref().unwrap_or("?");
+                    let added = learned.add_world(&id, version, &found);
+                    // a table from before these counts has none: a world in it adds them once
+                    if !added.already || learned.bedrock_wet.is_empty() {
+                        learned.add_bedrock_wet(&w.blocks, &w.wet_blocks);
+                    }
+                    let vocabulary =
+                        learned.add_bedrock_vocabulary(&w.block_states, &w.state_types);
+                    println!(
+                        "    Bedrock block states learned: {vocabulary} values not known before"
+                    );
+                    if added.already {
+                        println!("    This world is in the table already: nothing added");
+                    } else {
+                        println!(
+                            "    New to the table: {}, confirmed: {}, contradicted: {}",
+                            added.new,
+                            added.confirmed,
+                            added.contradicted.len()
+                        );
+                    }
+                    for (java, known, other) in &added.contradicted {
+                        println!(
+                            "      {}: the table says {}, this world {}",
+                            java.text(),
+                            known.text(),
+                            other.text()
+                        );
+                    }
+                    let mut proofs = states::game_proofs(&install);
+                    learned.apply_to(&mut proofs);
+                    let mut java_props = states::java_props(&jar);
+                    learned.extend_props(&mut java_props);
+                    *t = states::StateTable::new(proofs, java_props);
+                }
+                Err(why) => eprintln!("{path}: {why}"),
+            }
+            show_states(t, limit);
+        }
+        if let (Some(_), Some(file)) = (&state_table, save_path) {
+            if let Err(why) = save_table(file, &learned) {
+                eprintln!("{file}: {why}");
+                return 2;
+            }
+            println!("    Saved in {file}");
+        }
+        let c = blocks::coverage(&table, &w.blocks, w.java, &kebitx_world::bedrock::AIR);
+        let total = c.total().max(1) as f64;
+        let share = |n: u64| n as f64 * 100.0 / total;
+        println!();
+        println!("  World {}: {} blocks, without air", w.name, c.total());
+        println!(
+            "    Proven pair   {:>14}  {:6.2} %",
+            c.proven,
+            share(c.proven)
+        );
+        println!(
+            "    Likely pair   {:>14}  {:6.2} %",
+            c.likely,
+            share(c.likely)
+        );
+        println!(
+            "    Doubtful      {:>14}  {:6.2} %",
+            c.doubtful,
+            share(c.doubtful)
+        );
+        println!("    No pair       {:>14}  {:6.2} %", c.none, share(c.none));
+        println!(
+            "    Other add-ons {:>14}  {:6.2} %",
+            c.other_namespace,
+            share(c.other_namespace)
+        );
+        println!("    Not usable, most first: {}", c.missing.len());
+        for (id, count) in c.missing.iter().take(limit) {
+            println!("      {count:>12}  {id}");
+        }
+        if c.missing.len() > limit {
+            println!("      ... and {} more (use --all)", c.missing.len() - limit);
+        }
+        if let Some(t) = &state_table {
+            if w.java {
+                println!();
+                println!("    States: only from Bedrock to Java so far.");
+            } else {
+                let s = kebitx_migrate::states::coverage(
+                    &table,
+                    t,
+                    &w.block_states,
+                    &kebitx_world::bedrock::AIR,
+                );
+                let total = (s.proven + s.likely + s.unknown + s.no_block).max(1) as f64;
+                let share = |n: u64| n as f64 * 100.0 / total;
+                println!();
+                println!("    States of these blocks, in Java's words:");
+                println!(
+                    "      No states, or converted by the game {:>14}  {:6.2} %",
+                    s.proven,
+                    share(s.proven)
+                );
+                println!(
+                    "      The same words only                 {:>14}  {:6.2} %",
+                    s.likely,
+                    share(s.likely)
+                );
+                println!(
+                    "      A state nothing here translates     {:>14}  {:6.2} %",
+                    s.unknown,
+                    share(s.unknown)
+                );
+                println!(
+                    "      The block itself has no pair        {:>14}  {:6.2} %",
+                    s.no_block,
+                    share(s.no_block)
+                );
+                let mut stopped: Vec<_> = s.stopped.iter().collect();
+                stopped.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then(a.0.cmp(b.0)));
+                println!(
+                    "      States that stopped them, most first: {}",
+                    stopped.len()
+                );
+                for (state, (count, blocks)) in stopped.iter().take(limit) {
+                    let most = blocks
+                        .iter()
+                        .max_by_key(|(id, n)| (**n, std::cmp::Reverse(*id)))
+                        .map_or("", |(id, _)| id.as_str());
+                    println!("        {count:>12}  {state}  (most on {most})");
+                }
+            }
+        }
+    }
+    0
+}
+
+/// What a world of either edition has saved. Reads, and never writes.
 fn run_world(args: &[String]) -> i32 {
     let show_all = args.iter().any(|a| a == "--all");
     let Some(path) = args.iter().find(|a| !a.starts_with("--")) else {
         eprintln!("{USAGE}");
         return 2;
     };
-    let w = match kebitx_world::bedrock::inspect(Path::new(path), &mut |_, _| true) {
+    let w = match kebitx_world::inspect(Path::new(path), &mut |_, _| true) {
         Ok(Some(world)) => world,
         Ok(None) => return 2,
         Err(why) => {
@@ -843,7 +1703,11 @@ fn run_world(args: &[String]) -> i32 {
         }
     };
     let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
-    println!("World: {}", w.name);
+    println!(
+        "World: {} ({})",
+        w.name,
+        if w.java { "Java" } else { "Bedrock" }
+    );
     if let Some(version) = &w.version {
         println!("  Last opened with:  {version}");
     }
@@ -852,6 +1716,7 @@ fn run_world(args: &[String]) -> i32 {
     }
     for (number, d) in &w.dimensions {
         let name = match number {
+            _ if d.name.is_some() => d.name.clone().unwrap_or_default(),
             0 => "Overworld".to_string(),
             1 => "Nether".to_string(),
             2 => "The End".to_string(),
@@ -863,15 +1728,25 @@ fn run_world(args: &[String]) -> i32 {
         );
     }
     println!("  Players:           {}", w.players);
-    println!(
-        "  Size:              {:.1} MB on disk; unpacked, terrain {:.1} MB, entities {:.1} MB, block entities {:.1} MB, players {:.1} MB, other {:.1} MB",
+    if w.java {
+        println!(
+            "  Size:              {:.1} MB on disk; unpacked, terrain {:.1} MB, entities {:.1} MB; players {:.1} MB",
+            mb(w.disk_bytes),
+            mb(w.sizes.terrain),
+            mb(w.sizes.entities),
+            mb(w.sizes.players)
+        );
+    } else {
+        println!(
+            "  Size:              {:.1} MB on disk; unpacked, terrain {:.1} MB, entities {:.1} MB, block entities {:.1} MB, players {:.1} MB, other {:.1} MB",
         mb(w.disk_bytes),
         mb(w.sizes.terrain),
         mb(w.sizes.entities),
         mb(w.sizes.block_entities),
         mb(w.sizes.players),
         mb(w.sizes.other)
-    );
+        );
+    }
     let list = |title: &str, counts: &std::collections::BTreeMap<String, u64>| {
         let mut sorted: Vec<(&String, &u64)> = counts.iter().collect();
         sorted.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));

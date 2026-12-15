@@ -775,7 +775,7 @@ static size_t row_total(void) {
 }
 
 static const char *place_group(const char *what) {
-    if (strcmp(what, "World") == 0) return "World";
+    if (strcmp(what, "World") == 0 || strcmp(what, "Java world") == 0) return "World";
     if (strstr(what, "ehavior")) return "Behavior";
     if (strstr(what, "esource")) return "Resource";
     return "Other";

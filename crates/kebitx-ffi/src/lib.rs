@@ -482,6 +482,9 @@ pub fn report_to_json(root: &Path) -> Option<String> {
 }
 
 fn report_with(root: &Path, go: Progress) -> Option<String> {
+    if kebitx_world::java::is_world(root) {
+        return Some(java_world_report(root));
+    }
     if kebitx_java::is_mod_folder(root) {
         return java_folder_report(root, go);
     }
@@ -489,6 +492,26 @@ fn report_with(root: &Path, go: Progress) -> Option<String> {
         return java_report(root, go);
     }
     bedrock_report(root, go)
+}
+
+/// A saved Java world: its packs are not what it holds, and nothing is judged. What
+/// it has saved is one click away.
+fn java_world_report(root: &Path) -> String {
+    Lines {
+        kind: tr("Java world").to_string(),
+        broken: 0,
+        summary: vec![tr(
+            "A saved world, with no packs to check: inspect it to see what it holds.",
+        )
+        .to_string()],
+        problems: Vec::new(),
+        notes: Vec::new(),
+        extra: vec![
+            ("nothing".to_string(), Json::Bool(true)),
+            ("inspect".to_string(), Json::Bool(true)),
+        ],
+    }
+    .json(root)
 }
 
 /// What a cancelled analysis answers.

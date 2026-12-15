@@ -14,6 +14,13 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 const SUBCHUNK_BLOCKS: usize = 4096;
+/// The names of what is not there, in either edition.
+pub const AIR: [&str; 4] = [
+    "minecraft:air",
+    "air",
+    "minecraft:cave_air",
+    "minecraft:void_air",
+];
 const TAG_BLOCK_ENTITIES: u8 = 49;
 const TAG_ENTITIES: u8 = 50;
 const TAG_SUBCHUNK: u8 = 47;
@@ -31,6 +38,8 @@ pub struct Bounds {
 
 #[derive(Debug, Default)]
 pub struct Dimension {
+    /// A dimension a mod or a data pack adds has only this, and not a number of its own.
+    pub name: Option<String>,
     pub chunks: u64,
     pub subchunks: u64,
     pub bounds: Bounds,
@@ -48,13 +57,24 @@ pub struct Sizes {
 
 #[derive(Debug, Default)]
 pub struct World {
+    pub java: bool,
     pub name: String,
     pub version: Option<String>,
     pub seed: Option<i64>,
-    /// By dimension number: 0 overworld, 1 nether, 2 the end.
+    /// Where a new player appears, as the world says it.
+    pub spawn: Option<[i32; 3]>,
+    /// By dimension number: 0 overworld, 1 nether, 2 the end, and others past those.
     pub dimensions: BTreeMap<i32, Dimension>,
     /// Block id -> how many, from each chunk part's first layer.
     pub blocks: BTreeMap<String, u64>,
+    /// `minecraft:oak_stairs|upside_down_bit=0,weirdo_direction=3` -> how many, from the
+    /// same layer: `blocks`, with its states said. For Java, `Properties`.
+    pub block_states: BTreeMap<String, u64>,
+    /// `minecraft:stone_stairs|weirdo_direction` -> how it is saved: 1 a byte, 3 an int, 8 a
+    /// string. Bedrock knows a state by its type too, so whoever writes one needs it.
+    pub state_types: BTreeMap<String, u8>,
+    /// Block -> how many of it have water inside them, in the second layer of their part.
+    pub wet_blocks: BTreeMap<String, u64>,
     pub entities: BTreeMap<String, u64>,
     pub block_entities: BTreeMap<String, u64>,
     pub players: u64,
@@ -70,6 +90,11 @@ pub struct World {
 impl World {
     pub fn total_blocks(&self) -> u64 {
         self.blocks.values().sum()
+    }
+
+    /// Every kind of air: on any list it would be first, and it is what is not there.
+    pub fn air_blocks(&self) -> u64 {
+        AIR.iter().filter_map(|k| self.blocks.get(*k)).sum()
     }
 }
 
@@ -141,20 +166,39 @@ fn text_of<'a>(nbt: &'a Nbt, key: &str) -> Option<&'a str> {
     }
 }
 
-/// Counts the blocks of a chunk part. `Err` is damage; `Ok(false)`, a format not
-/// known here.
-fn count_subchunk(value: &[u8], blocks: &mut BTreeMap<String, u64>) -> Result<bool, ()> {
-    let (&version, _) = value.split_first().ok_or(())?;
-    let mut at = match version {
-        1 => 1,
-        8 => 2,
-        9 => 3,
-        _ => return Ok(false),
-    };
-    if version != 1 && *value.get(1).ok_or(())? == 0 {
-        return Ok(true); // no layers: nothing but air, and nothing saved
+/// A block and its states as one text, sorted, as `World::block_states` counts them.
+pub fn counted_state(name: &str, states: Option<&Nbt>) -> String {
+    let mut out = String::with_capacity(name.len() + 16);
+    out.push_str(name);
+    out.push('|');
+    if let Some(Nbt::Compound(states)) = states {
+        let mut first = true;
+        for (key, value) in states {
+            if let Some(value) = value.as_text() {
+                if !first {
+                    out.push(',');
+                }
+                first = false;
+                out.push_str(key);
+                out.push('=');
+                out.push_str(&value);
+            }
+        }
     }
-    // the first layer holds the blocks; a second one, what is inside them (water)
+    out
+}
+
+/// The first layer of a chunk part: the blocks. A second one, if any, holds what is inside
+/// them: the water of a waterlogged block.
+pub struct Layer<'a> {
+    palette: Vec<Nbt>,
+    bits: usize,
+    words: &'a [u8],
+    inside: Option<Box<Layer<'a>>>,
+}
+
+/// One layer from `at`, and where it ends.
+fn layer_at(value: &[u8], mut at: usize) -> Result<(Layer<'_>, usize), ()> {
     let header = *value.get(at).ok_or(())?;
     at += 1;
     if header & 1 != 0 {
@@ -164,16 +208,14 @@ fn count_subchunk(value: &[u8], blocks: &mut BTreeMap<String, u64>) -> Result<bo
     if !matches!(bits, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 8 | 16) {
         return Err(());
     }
-    let mut counts: Vec<u64> = Vec::new();
-    let mut words_at = 0;
-    let mut word_count = 0;
+    let mut words: &[u8] = &[];
     // no bits at all: every block is the palette's only entry, and no words are saved
-    let per_word = 32usize.checked_div(bits);
-    if let Some(per_word) = per_word {
-        word_count = SUBCHUNK_BLOCKS.div_ceil(per_word);
-        words_at = at;
-        at = at.checked_add(word_count * 4).ok_or(())?;
-        value.get(words_at..at).ok_or(())?;
+    if let Some(per_word) = 32usize.checked_div(bits) {
+        let start = at;
+        at = at
+            .checked_add(SUBCHUNK_BLOCKS.div_ceil(per_word) * 4)
+            .ok_or(())?;
+        words = value.get(start..at).ok_or(())?;
     }
     // a uniform part may or may not say its palette has one entry
     let palette_size = if bits == 0 && value.get(at) == Some(&10) {
@@ -186,34 +228,331 @@ fn count_subchunk(value: &[u8], blocks: &mut BTreeMap<String, u64>) -> Result<bo
     if palette_size == 0 || palette_size > SUBCHUNK_BLOCKS {
         return Err(());
     }
-    let mut names: Vec<String> = Vec::with_capacity(palette_size);
+    let mut palette = Vec::with_capacity(palette_size);
     for _ in 0..palette_size {
         let (nbt, used) = read_compound(value.get(at..).ok_or(())?).map_err(|_| ())?;
-        names.push(text_of(&nbt, "name").ok_or(())?.to_string());
+        text_of(&nbt, "name").ok_or(())?;
+        palette.push(nbt);
         at += used;
     }
-    counts.resize(palette_size, 0);
-    if let Some(per_word) = per_word {
-        let mask = (1u32 << bits) - 1;
+    let layer = Layer {
+        palette,
+        bits,
+        words,
+        inside: None,
+    };
+    Ok((layer, at))
+}
+
+/// A chunk part's blocks, if it reads: damage and a format not known here are both `None`.
+pub fn part_layer(value: &[u8]) -> Option<Layer<'_>> {
+    first_layer(value).ok().flatten()
+}
+
+/// A chunk part's blocks, and what is inside them. `Err` is damage; `Ok(None)`, a format not
+/// known here. With no layers the palette is empty: nothing but air, and nothing saved.
+fn first_layer(value: &[u8]) -> Result<Option<Layer<'_>>, ()> {
+    let (&version, _) = value.split_first().ok_or(())?;
+    let (at, layers) = match version {
+        1 => (1, 1),
+        8 => (2, *value.get(1).ok_or(())?),
+        9 => (3, *value.get(1).ok_or(())?),
+        _ => return Ok(None),
+    };
+    if layers == 0 {
+        return Ok(Some(Layer {
+            palette: Vec::new(),
+            bits: 0,
+            words: &[],
+            inside: None,
+        }));
+    }
+    let (mut first, end) = layer_at(value, at)?;
+    if layers >= 2 {
+        // a second layer that does not read is damage, as the first would be
+        let (inside, _) = layer_at(value, end)?;
+        first.inside = Some(Box::new(inside));
+    }
+    Ok(Some(first))
+}
+
+impl<'a> Layer<'a> {
+    /// What is inside the blocks, if this part saves it.
+    pub fn inside(&self) -> Option<&Layer<'a>> {
+        self.inside.as_deref()
+    }
+    pub fn palette_len(&self) -> usize {
+        self.palette.len()
+    }
+    /// The block of an entry of the palette.
+    pub fn name(&self, entry: usize) -> Option<&str> {
+        text_of(self.palette.get(entry)?, "name")
+    }
+    /// The block and its states, as `World::block_states` counts them.
+    /// An entry of the palette, as the game saved it.
+    pub fn entry(&self, entry: usize) -> Option<&Nbt> {
+        self.palette.get(entry)
+    }
+    pub fn state_text(&self, entry: usize) -> Option<String> {
+        let nbt = self.palette.get(entry)?;
+        Some(counted_state(text_of(nbt, "name")?, nbt.get("states")))
+    }
+    /// How many blocks each entry of the palette has. `Err` is damage.
+    fn counts(&self) -> Result<Vec<u64>, ()> {
+        let mut counts = vec![0u64; self.palette.len()];
+        if self.palette.is_empty() {
+            return Ok(counts);
+        }
+        let Some(per_word) = 32usize.checked_div(self.bits) else {
+            counts[0] = SUBCHUNK_BLOCKS as u64;
+            return Ok(counts);
+        };
+        let mask = (1u32 << self.bits) - 1;
         let mut left = SUBCHUNK_BLOCKS;
-        let (words, _) = value[words_at..words_at + word_count * 4].as_chunks::<4>();
+        let (words, _) = self.words.as_chunks::<4>();
         for word in words {
             let mut w = u32::from_le_bytes(*word);
             for _ in 0..per_word.min(left) {
                 *counts.get_mut((w & mask) as usize).ok_or(())? += 1;
-                w >>= bits;
+                w >>= self.bits;
             }
             left = left.saturating_sub(per_word);
         }
-    } else {
-        counts[0] = SUBCHUNK_BLOCKS as u64;
+        Ok(counts)
     }
-    for (name, count) in names.into_iter().zip(counts) {
+    /// The palette entry of each block: position `x * 256 + z * 16 + y` in the part.
+    /// `None` is damage. A part with no layers has none.
+    pub fn indices(&self) -> Option<Vec<u16>> {
+        if self.palette.is_empty() {
+            return Some(Vec::new());
+        }
+        let Some(per_word) = 32usize.checked_div(self.bits) else {
+            return Some(vec![0; SUBCHUNK_BLOCKS]);
+        };
+        let mask = (1u32 << self.bits) - 1;
+        let mut out = Vec::with_capacity(SUBCHUNK_BLOCKS);
+        let (words, _) = self.words.as_chunks::<4>();
+        for word in words {
+            let mut w = u32::from_le_bytes(*word);
+            for _ in 0..per_word.min(SUBCHUNK_BLOCKS - out.len()) {
+                let index = w & mask;
+                if index as usize >= self.palette.len() {
+                    return None;
+                }
+                out.push(index as u16);
+                w >>= self.bits;
+            }
+        }
+        Some(out)
+    }
+}
+
+/// A chunk part as Bedrock saves it today (version 9): its height, one layer of blocks packed
+/// in 32-bit words, and its palette, each entry a compound such as `{name, states, version}`.
+/// `indices` are in Bedrock's order, `x * 256 + z * 16 + y`; with one entry, none are needed.
+pub fn encode_part(y: i8, palette: &[Nbt], indices: &[u16]) -> Vec<u8> {
+    encode_layers(y, &[(palette, indices)])
+}
+
+/// The same with more layers: the second holds what is inside the blocks of the first, the
+/// water of a waterlogged one.
+pub fn encode_layers(y: i8, layers: &[(&[Nbt], &[u16])]) -> Vec<u8> {
+    let mut out = vec![9, layers.len() as u8, y as u8];
+    for (palette, indices) in layers {
+        encode_layer(&mut out, palette, indices);
+    }
+    out
+}
+
+fn encode_layer(out: &mut Vec<u8>, palette: &[Nbt], indices: &[u16]) {
+    let needed = usize::BITS - palette.len().saturating_sub(1).leading_zeros();
+    // the sizes the game reads, and nothing between them
+    let bits = [0, 1, 2, 3, 4, 5, 6, 8, 16]
+        .into_iter()
+        .find(|b| *b as u32 >= needed)
+        .unwrap_or(16);
+    out.push((bits << 1) as u8);
+    if let Some(per_word) = 32usize.checked_div(bits) {
+        for word in 0..SUBCHUNK_BLOCKS.div_ceil(per_word) {
+            let mut w = 0u32;
+            for slot in 0..per_word {
+                let i = word * per_word + slot;
+                if let Some(index) = indices.get(i).filter(|_| i < SUBCHUNK_BLOCKS) {
+                    w |= u32::from(*index) << (slot * bits);
+                }
+            }
+            out.extend_from_slice(&w.to_le_bytes());
+        }
+    }
+    out.extend_from_slice(&(palette.len() as i32).to_le_bytes());
+    for entry in palette {
+        out.extend(kebitx_core::nbt::write_compound(entry));
+    }
+}
+
+/// Counts the blocks of a chunk part. `Err` is damage; `Ok(false)`, a format not
+/// known here.
+fn count_subchunk(
+    value: &[u8],
+    blocks: &mut BTreeMap<String, u64>,
+    block_states: &mut BTreeMap<String, u64>,
+    state_types: &mut BTreeMap<String, u8>,
+    wet_blocks: &mut BTreeMap<String, u64>,
+) -> Result<bool, ()> {
+    let Some(layer) = first_layer(value)? else {
+        return Ok(false);
+    };
+    if let Some(inside) = layer.inside() {
+        let (Some(blocks_at), Some(inside_at)) = (layer.indices(), inside.indices()) else {
+            return Err(());
+        };
+        let water: Vec<bool> = (0..inside.palette.len())
+            .map(|e| inside.name(e) == Some("minecraft:water"))
+            .collect();
+        let mut wet = vec![0u64; layer.palette.len()];
+        for (b, i) in blocks_at.iter().zip(&inside_at) {
+            if water.get(usize::from(*i)) == Some(&true) {
+                *wet.get_mut(usize::from(*b)).ok_or(())? += 1;
+            }
+        }
+        for (entry, n) in wet.into_iter().enumerate().filter(|(_, n)| *n > 0) {
+            *wet_blocks
+                .entry(layer.name(entry).ok_or(())?.to_string())
+                .or_default() += n;
+        }
+    }
+    for (entry, count) in layer.counts()?.into_iter().enumerate() {
         if count > 0 {
+            let name = layer.name(entry).ok_or(())?.to_string();
+            let state = layer.state_text(entry).ok_or(())?;
+            if let Some(Nbt::Compound(states)) = layer.palette[entry].get("states") {
+                for (key, value) in states {
+                    let tag = match value {
+                        Nbt::Byte(_) => 1,
+                        Nbt::Short(_) => 2,
+                        Nbt::Int(_) => 3,
+                        Nbt::Long(_) => 4,
+                        Nbt::String(_) => 8,
+                        _ => continue,
+                    };
+                    state_types.entry(format!("{name}|{key}")).or_insert(tag);
+                }
+            }
             *blocks.entry(name).or_default() += count;
+            *block_states.entry(state).or_default() += count;
         }
     }
     Ok(true)
+}
+
+/// What [`scan`] tells of a chunk part: its dimension, x, its height in sixteens, z, and its blocks.
+pub type PartVisit<'a> = dyn FnMut(i32, i32, i8, i32, &Layer) + 'a;
+/// What [`scan`] tells of a block entity or an entity: its dimension, and itself.
+pub type RecordVisit<'a> = dyn FnMut(i32, &Nbt) + 'a;
+
+/// One reading of a world, for all it holds: each chunk part that can be read, each block
+/// entity (its place is in it: `x`, `y`, `z`), and each entity with its dimension. An entity is
+/// saved under its own key, and its dimension is where the game's index of each chunk's
+/// entities lists it; older worlds kept them inside the chunk, so entities come last. What
+/// cannot be read is passed over: `inspect` counts it. Reads, and never writes.
+pub fn scan(
+    world_dir: &Path,
+    step: &mut dyn FnMut(usize, usize) -> bool,
+    part: &mut PartVisit,
+    block_entity: &mut RecordVisit,
+    actor: &mut RecordVisit,
+) -> Result<bool, String> {
+    let mut db = Db::open(&world_dir.join("db"))?;
+    let mut dims: std::collections::HashMap<Vec<u8>, i32> = std::collections::HashMap::new();
+    let mut actors: Vec<(Vec<u8>, Nbt)> = Vec::new();
+    let mut inside: Vec<(i32, Nbt)> = Vec::new();
+    let finished = db.for_each(
+        &mut |key, value| {
+            if let Some(rest) = key.strip_prefix(b"digp") {
+                let dim = if rest.len() == 12 {
+                    i32_at(rest, 8).unwrap_or(0)
+                } else {
+                    0
+                };
+                let (ids, _) = value.as_chunks::<8>();
+                for id in ids {
+                    dims.insert(id.to_vec(), dim);
+                }
+                return;
+            }
+            match classify(key) {
+                Key::Actor => {
+                    if let Ok((nbt, _)) = read_compound(value) {
+                        actors.push((key[b"actorprefix".len()..].to_vec(), nbt));
+                    }
+                }
+                Key::Chunk { x, z, dim, tag } => match tag {
+                    // a part's key has one more byte than a chunk's own
+                    TAG_SUBCHUNK if matches!(key.len(), 10 | 14) => {
+                        let y = key[key.len() - 1] as i8;
+                        if let Ok(Some(layer)) = first_layer(value) {
+                            part(dim, x, y, z, &layer);
+                        }
+                    }
+                    TAG_BLOCK_ENTITIES => {
+                        compounds(value, |nbt| block_entity(dim, nbt));
+                    }
+                    TAG_ENTITIES => {
+                        compounds(value, |nbt| inside.push((dim, nbt.clone())));
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        },
+        step,
+    );
+    for (id, nbt) in &actors {
+        actor(dims.get(id).copied().unwrap_or(0), nbt);
+    }
+    for (dim, nbt) in &inside {
+        actor(*dim, nbt);
+    }
+    Ok(finished)
+}
+
+/// Every block entity of a world, with its dimension: [`scan`] for those alone.
+pub fn for_each_block_entity(world_dir: &Path, each: &mut RecordVisit) -> Result<bool, String> {
+    scan(
+        world_dir,
+        &mut |_, _| true,
+        &mut |_, _, _, _, _| {},
+        each,
+        &mut |_, _| {},
+    )
+}
+
+/// Every entity of a world, with its dimension: [`scan`] for those alone.
+pub fn for_each_actor(world_dir: &Path, each: &mut RecordVisit) -> Result<bool, String> {
+    scan(
+        world_dir,
+        &mut |_, _| true,
+        &mut |_, _, _, _, _| {},
+        &mut |_, _| {},
+        each,
+    )
+}
+
+/// Every chunk part of a world, with its dimension and place: [`scan`] for those alone.
+pub fn for_each_part(
+    world_dir: &Path,
+    step: &mut dyn FnMut(usize, usize) -> bool,
+    each: &mut PartVisit,
+) -> Result<bool, String> {
+    scan(world_dir, step, each, &mut |_, _| {}, &mut |_, _| {})
+}
+
+/// What a world's `level.dat` says of it, and nothing of what it holds: its name, seed,
+/// version and spawn. It reads one small file, where `inspect` reads the whole world.
+pub fn level_info(world_dir: &Path) -> World {
+    let mut world = World::default();
+    read_level_dat(world_dir, &mut world);
+    world
 }
 
 fn read_level_dat(world_dir: &Path, world: &mut World) {
@@ -231,6 +570,14 @@ fn read_level_dat(world_dir: &Path, world: &mut World) {
         world.name = name.to_string();
     }
     world.seed = root.get("RandomSeed").and_then(Nbt::as_i64);
+    let spawn = |key: &str| {
+        root.get(key)
+            .and_then(Nbt::as_i64)
+            .and_then(|v| i32::try_from(v).ok())
+    };
+    if let (Some(x), Some(y), Some(z)) = (spawn("SpawnX"), spawn("SpawnY"), spawn("SpawnZ")) {
+        world.spawn = Some([x, y, z]);
+    }
     if let Some(Nbt::List(parts)) = root.get("lastOpenedWithVersion") {
         let numbers: Vec<String> = parts
             .iter()
@@ -301,7 +648,13 @@ pub fn inspect(
                         TAG_SUBCHUNK => {
                             world.sizes.terrain += size;
                             dimension.subchunks += 1;
-                            match count_subchunk(value, &mut world.blocks) {
+                            match count_subchunk(
+                                value,
+                                &mut world.blocks,
+                                &mut world.block_states,
+                                &mut world.state_types,
+                                &mut world.wet_blocks,
+                            ) {
                                 Ok(true) => {}
                                 Ok(false) => world.old_subchunks += 1,
                                 Err(()) => world.unreadable += 1,
@@ -520,13 +873,160 @@ mod tests {
             }
             let cut = next() as usize % (changed.len() + 1);
             let mut blocks = BTreeMap::new();
-            let _ = count_subchunk(&changed[..cut], &mut blocks);
-            let _ = count_subchunk(&changed, &mut blocks);
+            let mut states = BTreeMap::new();
+            let _ = count_subchunk(
+                &changed[..cut],
+                &mut blocks,
+                &mut states,
+                &mut BTreeMap::new(),
+                &mut BTreeMap::new(),
+            );
+            let _ = count_subchunk(
+                &changed,
+                &mut blocks,
+                &mut states,
+                &mut BTreeMap::new(),
+                &mut BTreeMap::new(),
+            );
             let _ = classify(&changed[..cut.min(20)]);
         }
     }
 
     /// A real world, when one is named. It never changes what it reads.
+    #[test]
+    fn a_part_written_reads_back_the_same() {
+        let entry = |name: &str| {
+            Nbt::Compound(BTreeMap::from([
+                ("name".to_string(), Nbt::String(name.to_string())),
+                (
+                    "states".to_string(),
+                    Nbt::Compound(BTreeMap::from([(
+                        "pillar_axis".to_string(),
+                        Nbt::String("y".to_string()),
+                    )])),
+                ),
+                ("version".to_string(), Nbt::Int(18_168_865)),
+            ]))
+        };
+        // every size of palette the game reads, up to sixteen bits
+        for kinds in [1usize, 2, 3, 5, 9, 17, 33, 65, 200, 4096] {
+            let palette: Vec<Nbt> = (0..kinds)
+                .map(|k| entry(&format!("minecraft:b{k}")))
+                .collect();
+            let indices: Vec<u16> = (0..SUBCHUNK_BLOCKS)
+                .map(|i| (i * 7 % kinds) as u16)
+                .collect();
+            let bytes = encode_part(-4, &palette, &indices);
+            let layer = first_layer(&bytes).unwrap().unwrap();
+            assert_eq!(layer.palette_len(), kinds);
+            assert_eq!(layer.indices().unwrap(), indices, "{kinds} kinds");
+            assert_eq!(
+                layer.name(kinds - 1),
+                Some(format!("minecraft:b{}", kinds - 1).as_str())
+            );
+            assert_eq!(layer.state_text(0).unwrap(), "minecraft:b0|pillar_axis=y");
+            // and counts as any part the game saved
+            let (mut blocks, mut states) = (BTreeMap::new(), BTreeMap::new());
+            let mut types = BTreeMap::new();
+            assert_eq!(
+                count_subchunk(
+                    &bytes,
+                    &mut blocks,
+                    &mut states,
+                    &mut types,
+                    &mut BTreeMap::new()
+                ),
+                Ok(true)
+            );
+            assert_eq!(types.get("minecraft:b0|pillar_axis"), Some(&8));
+            assert_eq!(blocks.values().sum::<u64>(), SUBCHUNK_BLOCKS as u64);
+        }
+    }
+
+    #[test]
+    fn two_layers_written_read_back_as_blocks_and_what_is_inside() {
+        let named = |n: &str| {
+            Nbt::Compound(BTreeMap::from([(
+                "name".to_string(),
+                Nbt::String(n.to_string()),
+            )]))
+        };
+        let blocks = [named("minecraft:air"), named("minecraft:oak_stairs")];
+        let inside = [named("minecraft:air"), named("minecraft:water")];
+        let first: Vec<u16> = (0..SUBCHUNK_BLOCKS).map(|i| u16::from(i < 10)).collect();
+        let second = first.clone();
+        let bytes = encode_layers(2, &[(&blocks, &first), (&inside, &second)]);
+        let layer = first_layer(&bytes).unwrap().unwrap();
+        assert_eq!(layer.indices().unwrap(), first);
+        let wet = layer.inside().unwrap();
+        assert_eq!(wet.indices().unwrap(), second);
+        assert_eq!(wet.name(1), Some("minecraft:water"));
+    }
+
+    #[test]
+    fn a_second_layer_says_what_is_inside_the_blocks() {
+        let mut value = subchunk(&["minecraft:air", "minecraft:oak_stairs"], 10, 9);
+        value[1] = 2; // two layers
+                      // the second: the first 10 blocks have water in them
+        value.push(4 << 1);
+        let mut words = vec![0u32; 512];
+        for i in 0..10 {
+            words[i / 8] |= 1 << ((i % 8) * 4);
+        }
+        for w in words {
+            value.extend_from_slice(&w.to_le_bytes());
+        }
+        value.extend_from_slice(&2i32.to_le_bytes());
+        value.extend(nbt(&[("name", "minecraft:air")]));
+        value.extend(nbt(&[("name", "minecraft:water")]));
+        let layer = first_layer(&value).unwrap().unwrap();
+        let inside = layer.inside().expect("the second layer");
+        let wet = inside.indices().unwrap();
+        assert_eq!(wet.iter().filter(|i| **i == 1).count(), 10);
+        assert_eq!(inside.name(1), Some("minecraft:water"));
+        // a second layer cut short is damage, as a first one would be
+        assert!(first_layer(&value[..value.len() - 3]).is_err());
+    }
+
+    #[test]
+    fn a_part_says_where_each_block_is() {
+        let world = std::env::temp_dir().join(format!("kebitx-parts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&world);
+        let value = subchunk(&["minecraft:air", "minecraft:stone"], 100, 9);
+        let key = chunk_key(3, -2, 1, TAG_SUBCHUNK, Some(-4));
+        let dir = db_folder(
+            "parts",
+            &[],
+            Some(log_file(&[batch(&[(
+                key.as_slice(),
+                Some(value.as_slice()),
+            )])])),
+        );
+        std::fs::create_dir_all(&world).unwrap();
+        std::fs::rename(&dir, world.join("db")).unwrap();
+        let mut found = Vec::new();
+        for_each_part(&world, &mut |_, _| true, &mut |dim, x, y, z, layer| {
+            assert!(layer.inside().is_none(), "one layer only");
+            let indices = layer.indices().unwrap();
+            let stone = indices.iter().filter(|i| **i == 1).count();
+            found.push((
+                dim,
+                x,
+                y,
+                z,
+                indices.len(),
+                stone,
+                layer.name(1).map(str::to_string),
+            ));
+        })
+        .unwrap();
+        std::fs::remove_dir_all(&world).unwrap();
+        assert_eq!(
+            found,
+            [(1, 3, -4, -2, 4096, 100, Some("minecraft:stone".to_string()))]
+        );
+    }
+
     #[test]
     fn a_real_world_when_there_is_one() {
         let Some(path) = std::env::var_os("KEBITX_TEST_WORLD") else {

@@ -262,3 +262,7 @@ Tipos de bloco
 Tipos de entidade
 Tipos de entidade de bloco
 Quantidade
+Mundo do Java
+Um mundo salvo, sem pacotes a verificar: inspecione-o para ver o que contém.
+Edição: {0}
+Tamanho: {0} em disco; descompactado, terreno {1}, entidades {2}; jogadores {3}

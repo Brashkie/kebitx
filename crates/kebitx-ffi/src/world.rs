@@ -4,13 +4,14 @@ use crate::{cancelled, Lines};
 use kebitx_core::i18n::{tf, tr};
 use kebitx_core::json::Json;
 use kebitx_java::modset::Progress;
-use kebitx_world::bedrock::{inspect, World};
+use kebitx_world::bedrock::{World, AIR};
+use kebitx_world::{can_read, inspect};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Does this folder keep a world's data, for the inspector to read?
 pub fn has_database(root: &Path) -> bool {
-    root.join("db").join("CURRENT").is_file()
+    can_read(root)
 }
 
 fn size(bytes: u64) -> String {
@@ -21,8 +22,8 @@ fn size(bytes: u64) -> String {
 fn rows(what: &str, counts: &BTreeMap<String, u64>, notes: &mut Vec<String>) {
     let mut sorted: Vec<(&String, &u64)> = counts
         .iter()
-        // air is what is not there: on every list it would be first
-        .filter(|(name, _)| !matches!(name.as_str(), "minecraft:air" | "air"))
+        // what is not there: on every list it would be first
+        .filter(|(name, _)| !AIR.contains(&name.as_str()))
         .collect();
     sorted.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
     for (name, count) in sorted {
@@ -39,6 +40,7 @@ fn summary_of(w: &World) -> (Vec<String>, Vec<String>) {
     }
     for (number, dimension) in &w.dimensions {
         let name = match number {
+            _ if dimension.name.is_some() => dimension.name.clone().unwrap_or_default(),
             0 => tr("Overworld").to_string(),
             1 => tr("Nether").to_string(),
             2 => tr("The End").to_string(),
@@ -46,18 +48,31 @@ fn summary_of(w: &World) -> (Vec<String>, Vec<String>) {
         };
         out.push(tf("{0}: {1} chunks", &[&name, &dimension.chunks]));
     }
-    let air: u64 = ["minecraft:air", "air"]
-        .iter()
-        .filter_map(|k| w.blocks.get(*k))
-        .sum();
+    let air = w.air_blocks();
     out.push(tf("Entities: {0}", &[&w.entities.values().sum::<u64>()]));
     out.push(tf("Players: {0}", &[&w.players]));
     more.push(tf("Blocks, without air: {0}", &[&(w.total_blocks() - air)]));
     more.push(tf(
+        "Edition: {0}",
+        &[&if w.java { "Java" } else { "Bedrock" }],
+    ));
+    more.push(tf(
         "Block entities: {0}",
         &[&w.block_entities.values().sum::<u64>()],
     ));
-    more.push(tf(
+    more.push(if w.java {
+        // a chunk holds its block entities: their share cannot be told apart
+        tf(
+            "Size: {0} on disk; unpacked, terrain {1}, entities {2}; players {3}",
+            &[
+                &size(w.disk_bytes),
+                &size(w.sizes.terrain),
+                &size(w.sizes.entities),
+                &size(w.sizes.players),
+            ],
+        )
+    } else {
+        tf(
         "Size: {0} on disk; unpacked, terrain {1}, entities {2}, block entities {3}, players {4}, other {5}",
         &[
             &size(w.disk_bytes),
@@ -67,7 +82,8 @@ fn summary_of(w: &World) -> (Vec<String>, Vec<String>) {
             &size(w.sizes.players),
             &size(w.sizes.other),
         ],
-    ));
+        )
+    });
     if let Some(seed) = w.seed {
         more.push(tf("Seed: {0}", &[&seed]));
     }

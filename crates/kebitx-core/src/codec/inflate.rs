@@ -665,6 +665,41 @@ fn careful_symbol(
 }
 
 /// A zlib stream (header, DEFLATE data, Adler-32) -> bytes, at most `limit`.
+pub fn gunzip(data: &[u8], limit: usize) -> Result<Vec<u8>, InflateError> {
+    gunzip_body(data, limit).ok_or(InflateError::Truncated)
+}
+
+/// A gzip member: its header's optional parts skipped, its CRC-32 and size verified.
+fn gunzip_body(data: &[u8], limit: usize) -> Option<Vec<u8>> {
+    const FHCRC: u8 = 2;
+    const FEXTRA: u8 = 4;
+    const FNAME: u8 = 8;
+    const FCOMMENT: u8 = 16;
+    let head = data.get(..10)?;
+    if head[..3] != [0x1f, 0x8b, 8] {
+        return None;
+    }
+    let flags = head[3];
+    let mut at = 10usize;
+    if flags & FEXTRA != 0 {
+        let n = usize::from(u16::from_le_bytes([*data.get(at)?, *data.get(at + 1)?]));
+        at = at.checked_add(2 + n)?;
+    }
+    for flag in [FNAME, FCOMMENT] {
+        if flags & flag != 0 {
+            at += data.get(at..)?.iter().position(|b| *b == 0)? + 1;
+        }
+    }
+    if flags & FHCRC != 0 {
+        at += 2;
+    }
+    let (out, used) = inflate(data.get(at..)?, limit).ok()?;
+    let tail = data.get(at + used..at + used + 8)?;
+    let crc = u32::from_le_bytes(tail[..4].try_into().ok()?);
+    let size = u32::from_le_bytes(tail[4..].try_into().ok()?);
+    (crc == super::crc32(&out) && size == out.len() as u32).then_some(out)
+}
+
 pub fn zlib_decompress(data: &[u8], limit: usize) -> Result<Vec<u8>, InflateError> {
     zlib_with(data, limit, inflate)
 }

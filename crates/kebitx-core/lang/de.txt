@@ -262,3 +262,7 @@ Blocktypen
 Entitätstypen
 Blockentitätstypen
 Anzahl
+Java-Welt
+Eine gespeicherte Welt ohne zu prüfende Pakete: untersuche sie, um zu sehen, was sie enthält.
+Edition: {0}
+Größe: {0} auf der Festplatte; entpackt, Gelände {1}, Entitäten {2}; Spieler {3}

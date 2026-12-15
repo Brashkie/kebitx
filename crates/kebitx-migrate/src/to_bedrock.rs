@@ -1,0 +1,1071 @@
+//! A Java world's terrain, written as a new Bedrock world.
+//!
+//! The same evidence as the other way, read backwards: a state the game itself converted is
+//! taken as it is, then the rules learned from it, then matching words. A Bedrock block needs all
+//! its states, of the type the game saves them as: those come from Bedrock worlds the game
+//! saved (`learned::Learned::bedrock`), and a state Java has nothing for takes the value those
+//! worlds have the block in most. The identifier written is the one worlds save today, not an
+//! older key the game's files still use (`grass_block`, not `grass`).
+//!
+//! What Bedrock keeps in a world beyond its blocks, and that nothing here can work out (its
+//! `level.dat`, the dictionary each chunk points to, a chunk's own records), comes from a
+//! template: a new world the game itself made. The source and the template are only read; the
+//! result goes to a folder that does not exist yet, and is read back block by block.
+//!
+//! Terrain of the overworld only, for now: what blocks hold, entities, biomes and the other
+//! dimensions are counted, not converted.
+
+use crate::blocks::{BlockTable, Verdict};
+use crate::learned::Learned;
+use crate::states::{BlockState, StateTable};
+use crate::terrain::{ConvertError, Quality};
+use kebitx_core::nbt::{parse_level_dat, write_compound, Nbt};
+use kebitx_world::bedrock::{counted_state, encode_layers, for_each_part, part_layer};
+use kebitx_world::java::for_each_section;
+use kebitx_world::leveldb::Db;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::Hasher;
+use std::path::{Path, PathBuf};
+
+const PART_BLOCKS: usize = 4096;
+const TAG_DATA_3D: u8 = 43;
+const TAG_VERSION: u8 = 44;
+const TAG_PART: u8 = 47;
+const TAG_FINALIZED: u8 = 54;
+/// A chunk's own records the game writes and nothing here works out: copied from the template.
+const COPIED_TAGS: [u8; 3] = [63, 64, 65];
+/// "Done": a chunk the game will not generate again over what is there.
+const FINALIZED: i32 = 2;
+/// A dimension's lowest part and how many parts it has, in Bedrock: the overworld from -64,
+/// the nether 128 high, the end 256. A column's height is counted from its lowest block.
+fn parts_of(dim: i32) -> Option<(i32, i32)> {
+    match dim {
+        0 => Some((-4, 24)),
+        1 => Some((0, 8)),
+        2 => Some((0, 16)),
+        _ => None,
+    }
+}
+
+fn bare(id: &str) -> &str {
+    id.strip_prefix("minecraft:").unwrap_or(id)
+}
+
+/// A Java block's state, as Bedrock's, and what that rests on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Translated {
+    pub state: BlockState,
+    pub quality: Quality,
+    /// Java's properties with nothing to go to.
+    pub dropped: Vec<String>,
+    /// Water inside the block: `waterlogged=true`.
+    pub wet: bool,
+    /// Saved with no properties though the block has some: Java's default state, which is not
+    /// known here. Bedrock's most common state stands for it.
+    pub java_default: bool,
+}
+
+/// What is known to write Bedrock's blocks.
+pub struct BedrockTarget<'a> {
+    pub blocks: &'a BlockTable,
+    pub states: &'a StateTable,
+    pub learned: &'a Learned,
+    /// Java's block -> the one other block it drops, from Java's own loot tables.
+    pub drops: &'a BTreeMap<String, String>,
+}
+
+/// Java's blocks that drop exactly one item, which is another block: `kelp_plant` drops `kelp`.
+/// Read from the game's own loot tables.
+pub fn java_block_drops(jar: &crate::java::JavaJar) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let names: Vec<String> = jar
+        .zip
+        .names()
+        .filter_map(|n| n.strip_prefix("data/minecraft/loot_table/blocks/"))
+        .filter_map(|n| n.strip_suffix(".json"))
+        .map(str::to_string)
+        .collect();
+    for block in names {
+        let Some(bytes) = jar.read(&format!("data/minecraft/loot_table/blocks/{block}.json"))
+        else {
+            continue;
+        };
+        let Ok(json) = kebitx_core::json::parse(&String::from_utf8_lossy(&bytes)) else {
+            continue;
+        };
+        let Some(table) = crate::loot::parse_java(&json) else {
+            continue;
+        };
+        let items = table.items();
+        let mut items = items.iter().map(|i| bare(i).to_string());
+        if let (Some(item), None) = (items.next(), items.next()) {
+            if item != block {
+                out.insert(block, item);
+            }
+        }
+    }
+    out
+}
+
+impl BedrockTarget<'_> {
+    /// The identifier worlds save today for a Java block's pair, and what it rests on.
+    fn current_id(&self, java_block: &str) -> Option<(String, Quality)> {
+        let pair = |id: &str| {
+            self.blocks
+                .for_java(id)
+                .filter(|p| p.verdict != Verdict::Doubtful)
+        };
+        let (pair, quality) = match pair(java_block) {
+            Some(p) if p.verdict == Verdict::Proven => (p, Quality::Proven),
+            Some(p) => (p, Quality::Likely),
+            // no pair of its own: the block it drops, which has one, on less
+            None => (pair(self.drops.get(java_block)?)?, Quality::Likely),
+        };
+        if self.learned.bedrock_default.contains_key(&pair.bedrock) {
+            return Some((pair.bedrock.clone(), quality));
+        }
+        // a world saves a newer identifier than the game's key: the one the table pairs back
+        let newer = self.learned.bedrock_default.keys().find(|id| {
+            self.blocks
+                .for_bedrock(id)
+                .is_some_and(|p| p.java == pair.java)
+        });
+        match newer {
+            Some(id) => Some((id.clone(), quality)),
+            // no world showed it: the game's key, on less
+            None => Some((pair.bedrock.clone(), Quality::Likely)),
+        }
+    }
+
+    /// A Java state, as `kebitx_world` counts it (`minecraft:oak_stairs|facing=north`).
+    pub fn translate(&self, java_text: &str) -> Translated {
+        let mut java = BlockState::from_counted(java_text);
+        // Java leaves out the properties of a block in its default state: the game's report
+        // says which that is
+        let mut java_default = false;
+        if java.props.is_empty() {
+            match self.learned.java_default.get(&java.block) {
+                Some(default) => java = default.clone(),
+                None => {
+                    java_default = self
+                        .states
+                        .java
+                        .get(&java.block)
+                        .is_some_and(|p| !p.is_empty())
+                }
+            }
+        }
+        let air = |quality| Translated {
+            state: BlockState {
+                block: "air".to_string(),
+                props: BTreeMap::new(),
+            },
+            quality,
+            dropped: Vec::new(),
+            wet: false,
+            java_default: false,
+        };
+        if matches!(java.block.as_str(), "air" | "cave_air" | "void_air") {
+            return air(Quality::Air);
+        }
+        // water inside: Java says so, or the block is one Bedrock keeps water in and Java's
+        // has no `waterlogged` to say it
+        let java_wet = java.props.get("waterlogged").map(|v| v == "true");
+        let Some((id, mut quality)) = self.current_id(&java.block) else {
+            return air(Quality::NoPair);
+        };
+        let vocabulary = self.learned.bedrock.get(&id);
+        let mut props: BTreeMap<String, String> = self
+            .learned
+            .bedrock_default
+            .get(&id)
+            .map(|d| d.props.clone())
+            .unwrap_or_default();
+        let mut dropped = Vec::new();
+        // a state the game itself converted, as it is; its identifier may be an older one. Java
+        // saves the default state with no properties, in its structures as in its worlds
+        let short = BlockState {
+            block: java.block.clone(),
+            props: BTreeMap::new(),
+        };
+        let is_default = self.learned.java_default.get(&java.block) == Some(&java);
+        let proof = self.states.proofs.pairs.get(&java).or_else(|| {
+            is_default
+                .then(|| self.states.proofs.pairs.get(&short))
+                .flatten()
+        });
+        if let Some((bedrock, _)) = proof {
+            for (k, v) in &bedrock.props {
+                if vocabulary.is_none_or(|v| v.contains_key(k)) {
+                    props.insert(k.clone(), v.clone());
+                }
+            }
+        } else {
+            for (p, value) in &java.props {
+                if p == "waterlogged" {
+                    continue; // a second layer
+                }
+                match self.bedrock_state_for(&java.block, &id, p, value) {
+                    Some((s, w, q)) => {
+                        props.insert(s, w);
+                        quality = quality.max(q);
+                    }
+                    None => dropped.push(p.clone()),
+                }
+            }
+        }
+        if java_default {
+            quality = quality.max(Quality::Likely);
+        }
+        if !dropped.is_empty() {
+            quality = Quality::Partial;
+        }
+        let has_waterlogged = self
+            .states
+            .java
+            .get(&java.block)
+            .is_some_and(|p| p.contains_key("waterlogged"));
+        let wet = java_wet.unwrap_or(!has_waterlogged && self.learned.always_wet(&id));
+        Translated {
+            state: BlockState { block: id, props },
+            quality,
+            dropped,
+            wet,
+            java_default,
+        }
+    }
+
+    /// Bedrock's state and value for one of Java's properties: by a rule the game showed, then
+    /// by words.
+    fn bedrock_state_for(
+        &self,
+        java_block: &str,
+        id: &str,
+        prop: &str,
+        value: &str,
+    ) -> Option<(String, String, Quality)> {
+        let vocabulary = self.learned.bedrock.get(id);
+        let known = |s: &str| vocabulary.is_some_and(|v| v.contains_key(s));
+        let usable = |r: &&crate::states::Rule| {
+            r.java_prop == prop && known(&r.bedrock_state) && r.values.contains_key(value)
+        };
+        // what the game showed on this very block
+        let here = (java_block.to_string(), value.to_string());
+        if let Some(rule) = self
+            .states
+            .rules
+            .iter()
+            .filter(usable)
+            .find(|r| r.seen.contains(&here))
+        {
+            let w = rule.values[value].clone();
+            return Some((rule.bedrock_state.clone(), w, Quality::Proven));
+        }
+        // what it showed on others, if they all say the same
+        let mut others = self
+            .states
+            .rules
+            .iter()
+            .filter(usable)
+            .map(|r| (r.bedrock_state.clone(), r.values[value].clone()));
+        if let Some(first) = others.next() {
+            return others
+                .all(|o| o == first)
+                .then_some((first.0, first.1, Quality::Likely));
+        }
+        let words = |t: &str| -> std::collections::BTreeSet<String> {
+            t.trim_start_matches("minecraft:")
+                .split('_')
+                .filter(|w| !w.is_empty())
+                .map(str::to_string)
+                .collect()
+        };
+        let mut found = vocabulary?.iter().filter_map(|(s, (_, values))| {
+            if !words(prop).is_subset(&words(s)) {
+                return None;
+            }
+            let w = if values.contains(value) {
+                value.to_string()
+            } else {
+                match value {
+                    "true" if values.contains("1") => "1".to_string(),
+                    "false" if values.contains("0") => "0".to_string(),
+                    _ => return None,
+                }
+            };
+            Some((s.clone(), w, Quality::Likely))
+        });
+        match (found.next(), found.next()) {
+            (Some(one), None) => Some(one),
+            _ => None,
+        }
+    }
+
+    /// A Bedrock palette entry, each state of the type the game saves it as.
+    pub fn palette_entry(&self, state: &BlockState, version: i32) -> Nbt {
+        let types = self.learned.bedrock.get(&state.block);
+        let states = state
+            .props
+            .iter()
+            .filter_map(|(k, v)| {
+                let kind = types.and_then(|t| t.get(k)).map_or(8, |t| t.0);
+                let value = match kind {
+                    1 => Nbt::Byte(v.parse().ok()?),
+                    2 => Nbt::Short(v.parse().ok()?),
+                    3 => Nbt::Int(v.parse().ok()?),
+                    4 => Nbt::Long(v.parse().ok()?),
+                    _ => Nbt::String(v.clone()),
+                };
+                Some((k.clone(), value))
+            })
+            .collect();
+        Nbt::Compound(BTreeMap::from([
+            (
+                "name".to_string(),
+                Nbt::String(format!("minecraft:{}", state.block)),
+            ),
+            ("states".to_string(), Nbt::Compound(states)),
+            ("version".to_string(), Nbt::Int(version)),
+        ]))
+    }
+}
+
+/// What a chunk the game finished in one dimension gives each chunk written there.
+#[derive(Debug, Default, Clone)]
+pub struct ChunkTemplate {
+    pub version: Vec<u8>,
+    /// A chunk's biomes, after its heights: the template's, as they are.
+    pub biomes: Vec<u8>,
+    pub copied: Vec<(u8, Vec<u8>)>,
+}
+
+/// What a world made by the game gives a conversion.
+#[derive(Debug, Default, Clone)]
+pub struct Template {
+    pub level_dat: Vec<u8>,
+    /// Named keys copied as they are: the dictionary chunks point to.
+    pub named: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Dimension -> what its chunks take. A dimension the template has none of is not written.
+    pub chunks: BTreeMap<i32, ChunkTemplate>,
+    /// The `version` the game writes in each palette entry.
+    pub palette_version: i32,
+}
+
+/// Reads what a conversion needs of a new world the game made. Only reads.
+pub fn read_template(dir: &Path) -> Result<Template, String> {
+    let level_dat = std::fs::read(dir.join("level.dat")).map_err(|e| format!("level.dat: {e}"))?;
+    let mut db = Db::open(&dir.join("db"))?;
+    let mut out = Template {
+        level_dat,
+        ..Default::default()
+    };
+    // dimension, x, z -> a chunk's own records by tag
+    let mut chunks: BTreeMap<(i32, i32, i32), BTreeMap<u8, Vec<u8>>> = BTreeMap::new();
+    db.for_each(
+        &mut |key, value| {
+            if key == b"LevelChunkMetaDataDictionary" {
+                out.named.push((key.to_vec(), value.to_vec()));
+            }
+            let Some((dim, x, z, tag, y)) = chunk_key_parts(key) else {
+                return;
+            };
+            if y.is_none() {
+                chunks
+                    .entry((dim, x, z))
+                    .or_default()
+                    .insert(tag, value.to_vec());
+            } else if tag == TAG_PART && out.palette_version == 0 {
+                if let Some(version) = first_palette_version(value) {
+                    out.palette_version = version;
+                }
+            }
+        },
+        &mut |_, _| true,
+    );
+    // per dimension, the biomes most of its finished chunks have; then the first such chunk
+    let mut biomes: BTreeMap<(i32, Vec<u8>), u32> = BTreeMap::new();
+    let finished = |r: &BTreeMap<u8, Vec<u8>>| {
+        r.contains_key(&TAG_VERSION)
+            && r.get(&TAG_DATA_3D).is_some_and(|d| d.len() > 512)
+            && r.get(&TAG_FINALIZED)
+                .is_some_and(|f| f[..] == FINALIZED.to_le_bytes())
+    };
+    for ((dim, _, _), r) in chunks.iter().filter(|(_, r)| finished(r)) {
+        *biomes
+            .entry((*dim, r[&TAG_DATA_3D][512..].to_vec()))
+            .or_default() += 1;
+    }
+    for dim in [0, 1, 2] {
+        let Some(((_, most), _)) = biomes
+            .iter()
+            .filter(|((d, _), _)| *d == dim)
+            .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+        else {
+            continue;
+        };
+        let Some((_, records)) = chunks
+            .iter()
+            .find(|((d, _, _), r)| *d == dim && finished(r) && r[&TAG_DATA_3D][512..] == most[..])
+        else {
+            continue;
+        };
+        out.chunks.insert(
+            dim,
+            ChunkTemplate {
+                version: records[&TAG_VERSION].clone(),
+                biomes: most.clone(),
+                copied: COPIED_TAGS
+                    .iter()
+                    .filter_map(|tag| Some((*tag, records.get(tag)?.clone())))
+                    .collect(),
+            },
+        );
+    }
+    if !out.chunks.contains_key(&0) {
+        return Err("the template has no finished chunk to learn from".to_string());
+    }
+    if out.palette_version == 0 {
+        return Err("the template's chunks are not as the game saves them".to_string());
+    }
+    Ok(out)
+}
+
+/// A chunk record's key: dimension, x, z, tag, and the part's height for a part.
+fn chunk_key_parts(key: &[u8]) -> Option<(i32, i32, i32, u8, Option<i8>)> {
+    let int = |at: usize| Some(i32::from_le_bytes(key.get(at..at + 4)?.try_into().ok()?));
+    let (dim, rest) = match key.len() {
+        9 | 10 => (0, 8),
+        13 | 14 => (int(8)?, 12),
+        _ => return None,
+    };
+    let tag = key[rest];
+    if !(40..=66).contains(&tag) {
+        return None;
+    }
+    Some((
+        int(0)?,
+        int(4)?,
+        dim,
+        tag,
+        key.get(rest + 1).map(|y| *y as i8),
+    ))
+    .map(|(x, z, d, t, y)| (d, x, z, t, y))
+}
+
+/// The `version` of a part's first palette entry.
+fn first_palette_version(value: &[u8]) -> Option<i32> {
+    let layer = part_layer(value)?;
+    let version = layer.entry(0)?.get("version")?.as_i64()?;
+    i32::try_from(version).ok()
+}
+
+/// What a conversion to Bedrock did, counted by the block.
+#[derive(Debug, Default)]
+pub struct ToBedrock {
+    pub proven: u64,
+    pub likely: u64,
+    pub partial: u64,
+    pub no_pair: u64,
+    pub air: u64,
+    /// Java's property -> how many blocks lost it.
+    pub dropped: BTreeMap<String, u64>,
+    /// Java's block -> how many were left as air.
+    pub missing: BTreeMap<String, u64>,
+    /// Java's state -> how many were written on less than proof.
+    pub less: BTreeMap<String, u64>,
+    /// Blocks written with water inside.
+    pub wet: u64,
+    /// Blocks Java saved in their default state, which is not known here.
+    pub java_default: u64,
+    pub chunks: u64,
+    pub parts: u64,
+    /// Parts of a dimension Bedrock has not, or the template has no chunk of.
+    pub other_dimensions: u64,
+    /// Blocks without air above the nether's height in Bedrock, 128: not written.
+    pub above_roof: u64,
+    pub verified: u64,
+    pub wrong: u64,
+    pub bytes: u64,
+}
+
+fn chunk_key(dim: i32, x: i32, z: i32, tag: u8, y: Option<i8>) -> Vec<u8> {
+    let mut key = Vec::with_capacity(14);
+    key.extend_from_slice(&x.to_le_bytes());
+    key.extend_from_slice(&z.to_le_bytes());
+    if dim != 0 {
+        key.extend_from_slice(&dim.to_le_bytes());
+    }
+    key.push(tag);
+    if let Some(y) = y {
+        key.push(y as u8);
+    }
+    key
+}
+
+/// A `level.dat` from the template's, with the new world's name.
+fn level_dat(template: &[u8], name: &str) -> Result<Vec<u8>, String> {
+    let header = template
+        .get(..4)
+        .ok_or("the template's level.dat is cut short")?;
+    let root = parse_level_dat(template).map_err(|e| format!("the template's level.dat: {e}"))?;
+    let Nbt::Compound(mut fields) = root else {
+        return Err("the template's level.dat is not a compound".to_string());
+    };
+    fields.insert("LevelName".to_string(), Nbt::String(name.to_string()));
+    let body = write_compound(&Nbt::Compound(fields));
+    let mut out = header.to_vec();
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(&body);
+    Ok(out)
+}
+
+fn check(source: &Path, to: &Path, template: &Path) -> Result<(), ConvertError> {
+    if to.exists() {
+        return Err(ConvertError::Exists(to.to_path_buf()));
+    }
+    let absolute = |p: &Path| -> PathBuf {
+        std::fs::canonicalize(p).unwrap_or_else(|_| {
+            let parent = p.parent().filter(|d| !d.as_os_str().is_empty());
+            parent
+                .and_then(|d| std::fs::canonicalize(d).ok())
+                .unwrap_or_default()
+                .join(p.file_name().unwrap_or_default())
+        })
+    };
+    let into = absolute(to);
+    for other in [source, template] {
+        let from = absolute(other);
+        if into.starts_with(&from) || from.starts_with(&into) {
+            return Err(ConvertError::Nested);
+        }
+    }
+    if !template.join("db").join("CURRENT").is_file() {
+        return Err(ConvertError::NotBedrock(template.to_path_buf()));
+    }
+    if !kebitx_world::java::is_world(source) {
+        return Err(ConvertError::Read(format!(
+            "{}: not a Java world",
+            source.display()
+        )));
+    }
+    Ok(())
+}
+
+/// The palette of a conversion: each Bedrock state once, with its number.
+struct Palette {
+    entries: Vec<Nbt>,
+    numbers: HashMap<String, u32>,
+    version: i32,
+}
+
+impl Palette {
+    fn number(&mut self, target: &BedrockTarget, state: &BlockState) -> u32 {
+        let entry = target.palette_entry(state, self.version);
+        let text = entry_text(&entry);
+        if let Some(n) = self.numbers.get(&text) {
+            return *n;
+        }
+        let n = self.entries.len() as u32;
+        self.entries.push(entry);
+        self.numbers.insert(text, n);
+        n
+    }
+}
+
+/// An entry as the world reader says it, so what is written and what is read back compare.
+fn entry_text(entry: &Nbt) -> String {
+    let name = entry.get("name").and_then(Nbt::as_text).unwrap_or_default();
+    counted_state(&name, entry.get("states"))
+}
+
+/// What a part holds, as one number: the state of each block, in Bedrock's order, and whether
+/// it has water inside.
+fn fingerprint(states: impl Iterator<Item = (u32, bool)>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for (state, wet) in states {
+        hasher.write_u32(state);
+        hasher.write_u8(u8::from(wet));
+    }
+    hasher.finish()
+}
+
+/// Java world to a new Bedrock world, on a template the game made. Nothing is changed in
+/// `source` nor in `template`.
+pub fn convert(
+    source: &Path,
+    to: &Path,
+    template_dir: &Path,
+    name: &str,
+    target: &BedrockTarget,
+) -> Result<ToBedrock, ConvertError> {
+    check(source, to, template_dir)?;
+    let template = read_template(template_dir).map_err(ConvertError::Read)?;
+    let mut out = ToBedrock::default();
+    let mut palette = Palette {
+        entries: Vec::new(),
+        numbers: HashMap::new(),
+        version: template.palette_version,
+    };
+    let air_state = BlockState {
+        block: "air".to_string(),
+        props: BTreeMap::new(),
+    };
+    let water_state = BlockState {
+        block: "water".to_string(),
+        props: [("liquid_depth".to_string(), "0".to_string())].into(),
+    };
+    let air = palette.number(target, &air_state);
+    let water = palette.number(target, &water_state);
+    let inside_palette = [
+        palette.entries[air as usize].clone(),
+        palette.entries[water as usize].clone(),
+    ];
+    // each Java state once: its number, and what it rests on
+    let mut translated: HashMap<String, (u32, Translated)> = HashMap::new();
+    let mut records: Vec<(Vec<u8>, Vec<u8>)> = template.named.clone();
+    let mut expected: HashMap<(i32, i32, i32, i8), u64> = HashMap::new();
+    let mut heights: BTreeMap<(i32, i32, i32), [i16; 256]> = BTreeMap::new();
+    for_each_section(source, &mut |dim, x, y, z, java_palette, indices| {
+        let (Some((lowest, count)), true) = (parts_of(dim), template.chunks.contains_key(&dim))
+        else {
+            out.other_dimensions += 1;
+            return;
+        };
+        let min_y = lowest * 16;
+        let above = y < lowest || y >= lowest + count;
+        let local: Vec<(u32, Quality, bool)> = java_palette
+            .iter()
+            .map(|text| {
+                let (number, t) = translated.entry(text.clone()).or_insert_with(|| {
+                    let t = target.translate(text);
+                    (palette.number(target, &t.state), t)
+                });
+                (*number, t.quality, t.wet)
+            })
+            .collect();
+        let mut per_entry = vec![0u64; local.len()];
+        let mut blocks = vec![0u16; PART_BLOCKS];
+        let mut wet = vec![false; PART_BLOCKS];
+        let column = heights.entry((dim, x, z)).or_insert([0; 256]);
+        for (java_i, index) in indices.iter().enumerate() {
+            let entry = usize::from(*index);
+            let Some((number, _, is_wet)) = local.get(entry) else {
+                continue;
+            };
+            per_entry[entry] += 1;
+            let (bx, by, bz) = (java_i % 16, java_i / 256, (java_i / 16) % 16);
+            let bedrock_i = bx * 256 + bz * 16 + by;
+            blocks[bedrock_i] = *index;
+            wet[bedrock_i] = *is_wet;
+            if *number != air && !above {
+                let height = (y * 16 + by as i32 + 1 - min_y) as i16;
+                let col = &mut column[bz * 16 + bx];
+                *col = (*col).max(height);
+            }
+        }
+        for (entry, count) in per_entry.iter().enumerate().filter(|(_, c)| **c > 0) {
+            let (_, quality, is_wet) = local[entry];
+            match quality {
+                Quality::Proven => out.proven += count,
+                Quality::Likely => {
+                    out.likely += count;
+                    *out.less.entry(java_palette[entry].clone()).or_default() += count;
+                }
+                Quality::Partial => out.partial += count,
+                Quality::NoPair => {
+                    out.no_pair += count;
+                    let java = &java_palette[entry];
+                    let id = java.split('|').next().unwrap_or(java);
+                    *out.missing.entry(bare(id).to_string()).or_default() += count;
+                }
+                Quality::Air => out.air += count,
+            }
+            if is_wet {
+                out.wet += count;
+            }
+            if translated[&java_palette[entry]].1.java_default {
+                out.java_default += count;
+            }
+            for p in &translated[&java_palette[entry]].1.dropped {
+                *out.dropped.entry(p.clone()).or_default() += count;
+            }
+        }
+        let numbers = blocks.iter().map(|i| local[usize::from(*i)].0);
+        if numbers.clone().all(|n| n == air) {
+            return; // nothing but air: Bedrock saves no part for it
+        }
+        if above {
+            // Java's nether is 256 high, Bedrock's 128: what is above is not written, and said
+            out.above_roof += numbers.filter(|n| *n != air).count() as u64;
+            return;
+        }
+        let Ok(part_y) = i8::try_from(y) else {
+            return;
+        };
+        // the part's own palette: Java's entries, each as its Bedrock state, once
+        let mut used: Vec<u32> = Vec::new();
+        let mut own: HashMap<u32, u16> = HashMap::new();
+        let part_indices: Vec<u16> = numbers
+            .clone()
+            .map(|n| {
+                *own.entry(n).or_insert_with(|| {
+                    used.push(n);
+                    (used.len() - 1) as u16
+                })
+            })
+            .collect();
+        let part_palette: Vec<Nbt> = used
+            .iter()
+            .map(|n| palette.entries[*n as usize].clone())
+            .collect();
+        let bytes = if wet.iter().any(|w| *w) {
+            let inside: Vec<u16> = wet.iter().map(|w| u16::from(*w)).collect();
+            encode_layers(
+                part_y,
+                &[(&part_palette, &part_indices), (&inside_palette, &inside)],
+            )
+        } else {
+            encode_layers(part_y, &[(&part_palette, &part_indices)])
+        };
+        expected.insert(
+            (dim, x, z, part_y),
+            fingerprint(numbers.zip(wet.iter().copied())),
+        );
+        out.bytes += bytes.len() as u64;
+        records.push((chunk_key(dim, x, z, TAG_PART, Some(part_y)), bytes));
+        out.parts += 1;
+    })
+    .map_err(ConvertError::Read)?;
+
+    for ((dim, x, z), column) in &heights {
+        let chunk = &template.chunks[dim];
+        let mut data = Vec::with_capacity(512 + chunk.biomes.len());
+        for h in column {
+            data.extend_from_slice(&h.to_le_bytes());
+        }
+        data.extend_from_slice(&chunk.biomes);
+        records.push((chunk_key(*dim, *x, *z, TAG_DATA_3D, None), data));
+        records.push((
+            chunk_key(*dim, *x, *z, TAG_VERSION, None),
+            chunk.version.clone(),
+        ));
+        records.push((
+            chunk_key(*dim, *x, *z, TAG_FINALIZED, None),
+            FINALIZED.to_le_bytes().to_vec(),
+        ));
+        for (tag, value) in &chunk.copied {
+            records.push((chunk_key(*dim, *x, *z, *tag, None), value.clone()));
+        }
+        out.chunks += 1;
+    }
+    let write = |path: &Path, error: std::io::Error| ConvertError::Write {
+        path: path.to_path_buf(),
+        error: error.to_string(),
+    };
+    std::fs::create_dir_all(to).map_err(|e| write(to, e))?;
+    let db = to.join("db");
+    kebitx_world::leveldb_write::write_db(&db, records).map_err(|e| write(&db, e))?;
+    let level = to.join("level.dat");
+    let bytes = level_dat(&template.level_dat, name).map_err(ConvertError::Read)?;
+    std::fs::write(&level, bytes).map_err(|e| write(&level, e))?;
+    let named = to.join("levelname.txt");
+    std::fs::write(&named, name).map_err(|e| write(&named, e))?;
+
+    // ---- read back with the world reader: every part, as it was meant
+    let mut seen = 0usize;
+    for_each_part(to, &mut |_, _| true, &mut |dim, x, y, z, layer| {
+        let meant = expected.get(&(dim, x, z, y));
+        let numbers: Option<Vec<u32>> = (0..layer.palette_len())
+            .map(|e| {
+                let text = layer.state_text(e)?;
+                palette.numbers.get(&text).copied()
+            })
+            .collect();
+        let inside = match layer.inside() {
+            Some(l) => l.indices().map(|i| {
+                i.iter()
+                    .map(|e| {
+                        l.state_text(usize::from(*e))
+                            .is_some_and(|t| t.starts_with("minecraft:water|"))
+                    })
+                    .collect::<Vec<bool>>()
+            }),
+            None => Some(vec![false; PART_BLOCKS]),
+        };
+        let got = match (numbers, layer.indices(), inside) {
+            (Some(numbers), Some(indices), Some(inside)) => Some(fingerprint(
+                indices
+                    .iter()
+                    .map(|i| numbers.get(usize::from(*i)).copied().unwrap_or(u32::MAX))
+                    .zip(inside),
+            )),
+            _ => None,
+        };
+        seen += 1;
+        if meant.is_some() && got.as_ref() == meant {
+            out.verified += PART_BLOCKS as u64;
+        } else {
+            out.wrong += PART_BLOCKS as u64;
+        }
+    })
+    .map_err(ConvertError::ReadBack)?;
+    // a part written and not read back is wrong as well
+    out.wrong += (expected.len().saturating_sub(seen) * PART_BLOCKS) as u64;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terrain::tests::{stairs, table_with};
+
+    fn learned() -> Learned {
+        let mut l = Learned::default();
+        for block in ["oak_stairs", "fresh"] {
+            l.bedrock.insert(
+                block.to_string(),
+                BTreeMap::from([
+                    (
+                        "weirdo_direction".to_string(),
+                        (3, ["0", "1", "2", "3"].map(String::from).into()),
+                    ),
+                    (
+                        "upside_down_bit".to_string(),
+                        (1, ["0", "1"].map(String::from).into()),
+                    ),
+                ]),
+            );
+            l.bedrock_default.insert(
+                block.to_string(),
+                BlockState::from_java_text(&format!(
+                    "{block}[upside_down_bit=0,weirdo_direction=1]"
+                )),
+            );
+        }
+        l
+    }
+
+    fn with<T>(learned: &Learned, each: impl FnOnce(&BedrockTarget) -> T) -> T {
+        let blocks = table_with(&[
+            ("oak_stairs", "oak_stairs"),
+            ("spruce_stairs", "spruce_stairs"),
+            ("fresh", "fresh"),
+        ]);
+        let states = stairs();
+        let drops = BTreeMap::from([("oak_stairs_plant".to_string(), "oak_stairs".to_string())]);
+        each(&BedrockTarget {
+            blocks: &blocks,
+            states: &states,
+            learned,
+            drops: &drops,
+        })
+    }
+
+    #[test]
+    fn what_the_game_showed_on_the_block_is_proven_and_the_rest_comes_from_worlds() {
+        let l = learned();
+        with(&l, |t| {
+            let got = t.translate("minecraft:oak_stairs|facing=east");
+            assert_eq!(got.quality, Quality::Proven);
+            assert_eq!(
+                got.state.text(),
+                "oak_stairs[upside_down_bit=0,weirdo_direction=0]"
+            );
+            // shown on other blocks only: written, on less
+            let other = t.translate("minecraft:fresh|facing=north");
+            assert_eq!(other.quality, Quality::Likely);
+            assert_eq!(other.state.props["weirdo_direction"], "3");
+            // a property nothing says anything of is lost, and said
+            let lost = t.translate("minecraft:oak_stairs|facing=east,shape=outer_left");
+            assert_eq!(lost.quality, Quality::Partial);
+            assert_eq!(lost.dropped, ["shape"]);
+            // water inside goes to a second layer, and is no state
+            let wet = t.translate("minecraft:oak_stairs|facing=east,waterlogged=true");
+            assert!(wet.wet && wet.dropped.is_empty());
+            assert_eq!(
+                t.translate("minecraft:nothing_like_it|").quality,
+                Quality::NoPair
+            );
+            assert_eq!(t.translate("minecraft:cave_air|").quality, Quality::Air);
+            // no pair, but it drops a block that has one: that block, on less
+            let dropped = t.translate("minecraft:oak_stairs_plant|");
+            assert_eq!(dropped.state.block, "oak_stairs");
+            assert_eq!(dropped.quality, Quality::Likely);
+        });
+    }
+
+    #[test]
+    fn a_block_saved_in_its_default_state_needs_the_games_report() {
+        let mut l = learned();
+        with(&l, |t| {
+            let got = t.translate("minecraft:oak_stairs|");
+            assert!(got.java_default);
+            assert_eq!(got.quality, Quality::Likely);
+        });
+        l.java_default.insert(
+            "oak_stairs".to_string(),
+            BlockState::from_java_text("oak_stairs[facing=north]"),
+        );
+        with(&l, |t| {
+            let got = t.translate("minecraft:oak_stairs|");
+            assert!(!got.java_default);
+            assert_eq!(got.quality, Quality::Proven);
+            assert_eq!(got.state.props["weirdo_direction"], "3");
+        });
+    }
+
+    #[test]
+    fn each_state_is_written_as_the_type_the_game_saves_it_as() {
+        let l = learned();
+        with(&l, |t| {
+            let state =
+                BlockState::from_java_text("oak_stairs[upside_down_bit=1,weirdo_direction=2]");
+            let entry = t.palette_entry(&state, 18_100_000);
+            let states = entry.get("states").unwrap();
+            assert_eq!(states.get("upside_down_bit"), Some(&Nbt::Byte(1)));
+            assert_eq!(states.get("weirdo_direction"), Some(&Nbt::Int(2)));
+            assert_eq!(entry.get("version"), Some(&Nbt::Int(18_100_000)));
+            assert_eq!(
+                entry_text(&entry),
+                "minecraft:oak_stairs|upside_down_bit=1,weirdo_direction=2"
+            );
+        });
+    }
+
+    #[test]
+    fn a_chunk_key_says_its_dimension_only_outside_the_overworld() {
+        let overworld = chunk_key(0, 3, -2, TAG_PART, Some(-4));
+        assert_eq!(overworld.len(), 10);
+        assert_eq!(
+            chunk_key_parts(&overworld),
+            Some((0, 3, -2, TAG_PART, Some(-4)))
+        );
+        let nether = chunk_key(1, -7, 5, TAG_DATA_3D, None);
+        assert_eq!(nether.len(), 13);
+        assert_eq!(
+            chunk_key_parts(&nether),
+            Some((1, -7, 5, TAG_DATA_3D, None))
+        );
+        assert_eq!(chunk_key_parts(b"LevelChunkMetaDataDictionary"), None);
+        // the nether is 128 high in Bedrock, from 0; the overworld from -64
+        assert_eq!(parts_of(0), Some((-4, 24)));
+        assert_eq!(parts_of(1), Some((0, 8)));
+        assert_eq!(parts_of(2), Some((0, 16)));
+        assert_eq!(parts_of(7), None);
+    }
+
+    #[test]
+    fn a_level_dat_keeps_the_templates_and_takes_the_new_name() {
+        let fields = Nbt::Compound(BTreeMap::from([
+            ("LevelName".to_string(), Nbt::String("flat".to_string())),
+            ("SpawnY".to_string(), Nbt::Int(32767)),
+        ]));
+        let body = write_compound(&fields);
+        let mut template = 10i32.to_le_bytes().to_vec();
+        template.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        template.extend_from_slice(&body);
+        let written = level_dat(&template, "mine (kebitx)").unwrap();
+        assert_eq!(written[..4], template[..4]);
+        let back = parse_level_dat(&written).unwrap();
+        assert_eq!(
+            back.get("LevelName"),
+            Some(&Nbt::String("mine (kebitx)".to_string()))
+        );
+        assert_eq!(back.get("SpawnY"), Some(&Nbt::Int(32767)));
+        assert!(level_dat(&[1, 2], "x").is_err());
+    }
+
+    #[test]
+    fn nothing_is_written_over_or_inside_what_is_read() {
+        let base = std::env::temp_dir().join(format!("kebitx-tb-{}", std::process::id()));
+        let source = base.join("java");
+        let template = base.join("template");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&template).unwrap();
+        assert!(matches!(
+            check(&source, &template, &template),
+            Err(ConvertError::Exists(_))
+        ));
+        assert!(matches!(
+            check(&source, &source.join("out"), &template),
+            Err(ConvertError::Nested)
+        ));
+        assert!(matches!(
+            check(&source, &template.join("out"), &template),
+            Err(ConvertError::Nested)
+        ));
+        // a template the game did not make
+        assert!(matches!(
+            check(&source, &base.join("out"), &template),
+            Err(ConvertError::NotBedrock(_))
+        ));
+        assert!(read_template(&template).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Set `KEBITX_TEST_WORLD` to a Bedrock world that has been to the nether and the end.
+    #[test]
+    fn a_real_template_gives_each_dimension_its_own_chunk() {
+        let Some(world) = std::env::var_os("KEBITX_TEST_WORLD") else {
+            return;
+        };
+        let template = read_template(Path::new(&world)).unwrap();
+        assert_eq!(
+            template.chunks.keys().copied().collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        // the biomes of each are saved part by part, and each has its own number of parts
+        let sizes: Vec<usize> = template.chunks.values().map(|c| c.biomes.len()).collect();
+        assert!(sizes.iter().all(|s| *s > 0));
+        assert!(template.palette_version > 0);
+    }
+
+    /// Set `KEBITX_TEST_JAVA_WORLD` to a Java world and `KEBITX_TEST_TEMPLATE` to a new world
+    /// Bedrock made: the result is written in a temporary folder, read back, and removed.
+    #[test]
+    fn a_real_java_world_to_bedrock() {
+        let (Some(java), Some(template)) = (
+            std::env::var_os("KEBITX_TEST_JAVA_WORLD"),
+            std::env::var_os("KEBITX_TEST_TEMPLATE"),
+        ) else {
+            return;
+        };
+        let install = kebitx_core::vanilla::install_dir().expect("the game");
+        let jar = crate::JavaAssets::discover()
+            .and_then(|j| j.jar_in(None))
+            .expect("Java");
+        let lang = crate::lang::BedrockLang::from_install(&install);
+        let blocks = crate::blocks::build(
+            &crate::blocks::java_side(&jar),
+            &crate::blocks::bedrock_side(&install, &lang.en),
+        );
+        let kept = Learned::embedded();
+        let mut proofs = crate::states::game_proofs(&install);
+        kept.apply_to(&mut proofs);
+        let mut props = crate::states::java_props(&jar);
+        kept.extend_props(&mut props);
+        let states = StateTable::new(proofs, props);
+        let drops = java_block_drops(&jar);
+        assert_eq!(drops.get("kelp_plant").map(String::as_str), Some("kelp"));
+        let target = BedrockTarget {
+            blocks: &blocks,
+            states: &states,
+            learned: &kept,
+            drops: &drops,
+        };
+        // kelp keeps its water: Bedrock worlds save it wet, and Java's has no waterlogged
+        assert!(target.translate("minecraft:kelp_plant|").wet);
+        // the game's report knows Java's defaults: a log standing up is proven
+        let log = target.translate("minecraft:deepslate|");
+        assert_eq!(log.quality, Quality::Proven);
+        assert_eq!(log.state.text(), "deepslate[pillar_axis=y]");
+        let to = std::env::temp_dir().join(format!("kebitx-tb-real-{}", std::process::id()));
+        let done = convert(Path::new(&java), &to, Path::new(&template), "test", &target);
+        let _ = std::fs::remove_dir_all(&to);
+        let done = done.unwrap();
+        assert!(done.parts > 0 && done.verified > 0);
+        assert_eq!(done.wrong, 0);
+        assert!(done.proven > done.likely + done.partial + done.no_pair);
+    }
+}

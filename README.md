@@ -136,7 +136,10 @@ verdict that needs the game says so instead of guessing.
 | `kebitx compare <before> <after> [--all]` | What is new, fixed, lost or removed between two versions | 0 OK, 1 regression |
 | `kebitx build [project] [--target …] [--watch]` | Builds an add-on through filters, gated by the analysis | 0 built, 1 failed |
 | `kebitx migrate <java pack, .jar or .zip> [--out <dir>] [--all]` | Java → Bedrock: report, then convert what is proven | 0 clean result |
-| `kebitx world <Bedrock world> [--all]` | What a world has saved: chunks, blocks, entities, block entities, players, size. Never writes | |
+| `kebitx world <Bedrock or Java world> [--all]` | What a world has saved: chunks, blocks, entities, block entities, players, size. Never writes | |
+| `kebitx convert <Bedrock world> --to <new folder> [--all] [--strict] [--only-proven] [--no-entities] [--no-block-entities] [--config <file>]` | A Bedrock world as a new Java world, read back block by block. Never writes over anything | |
+| `kebitx convert <Java world> --to <new folder> --template <new Bedrock world> [--all] [--strict]` | A Java world's terrain as a new Bedrock world, read back part by part. Opened in the game | |
+| `kebitx blocks [--all] [--pairs] [--states] [--world <folder>] [--table <file>] [--save <file>]` | Which block of one edition is which of the other, from both installed games, with its evidence; and how far their states are known | |
 | `kebitx catalog [--list stems\|flipbooks\|tiles\|sounds]` | What the installed game provides, as Kebitx sees it | |
 | `kebitx --version`, `kebitx --help` | Version and usage | |
 
@@ -156,7 +159,7 @@ The long-term goal is a tool that goes from **detecting** problems to **diagnosi
 | **Java → Bedrock migration** | Convert what can be converted, flag what cannot, and produce a task list for what needs rebuilding. Whole worlds stay with Chunker; kebitx checks what it produces |
 | **Java Edition (Phase 7, started)** | Analyse Java packs and mods for their own sake: broken models and textures (working today), mod bytecode checked against the installed game, loader dependencies, profiles (JFR, spark) attributed to mods. A runtime of its own with a JIT is research with conditions, not a plan |
 | **Building** | `kebitx build`: filters over a scratch copy, the analysis as a gate, export to the game's development folders or to `.mcpack` / `.mcaddon` |
-| **Worlds (Phase 9, started)** | Read a world with own code (done for Bedrock), then convert between editions with no other tool, entities included |
+| **Worlds (Phase 9, started)** | Read a world with own code (Bedrock and Java), then convert between editions with no other tool, entities included |
 | **Applications (Phase 8, started)** | Desktop, Android (APK) and tablet apps over the same engine through its C ABI. The interface technology will be decided by prototypes and measurements |
 
 The identity does not change along the way: **explain why something looks broken, never modify it
@@ -746,7 +749,7 @@ as the specification allows; 41 of Bedrock's own textures needed one or the othe
 the game's PNGs, those 41 included, it gives the same RGBA pixels as javax.imageio, the JDK's
 own decoder.
 
-`cargo test --workspace` shows 229 green (in the pure and the native build) (plus the Zig consumer's own `zig build test`), among them the core's fixture tests, the repair tests, the migration tests and the builder's
+`cargo test --workspace` shows 322 green (in the pure and the native build) (plus the Zig consumer's own `zig build test`), among them the core's fixture tests, the repair tests, the migration tests and the builder's
 end-to-end tests (a real filter program, every export target, the safety rule). Fixture tests use an **empty** vanilla
 catalog, or a fake install built from `fixtures/fake_install`, so their verdict does not
 depend on which Minecraft is installed on the machine. That is also why `horse_pack_broken` is
@@ -780,15 +783,135 @@ what scripts do when they run. Severity was decided from the files, not by playi
 
 ## Worlds
 
-`kebitx world <folder>` reads what a Bedrock world has saved: its chunks by dimension, how many of
-each block, entity and block entity, its players, and what its size goes on. The app does the same
-with **Inspect world**. It is kebitx's own reader of the game's LevelDB, checksums and Mojang's
-compression included, with no library. It only reads: a world is never written. What cannot be read
+`kebitx world <folder>` reads what a world has saved, of either edition: its chunks by dimension, how
+many of each block, entity and block entity, its players, and what its size goes on. The app does the
+same with **Inspect world**. It is kebitx's own reader of Bedrock's LevelDB and of Java's region files,
+checksums and compression included, with no library. It only reads: a world is never written. What cannot be read
 is counted and said, and a format it does not know is never taken for empty.
 
 It does not convert anything yet. This is the first step to converting worlds between editions with
-kebitx's own code: see Phase 9 in [ROADMAP.md](ROADMAP.md). It has been tried on one real world, in two
-versions of the game, where every block counted adds up to exactly what its chunks must hold.
+kebitx's own code: see Phase 9 in [ROADMAP.md](ROADMAP.md). The Bedrock reader has been tried on one
+real world, in two versions of the game, where every block counted adds up to exactly what its chunks
+must hold. The Java reader has read a world the game saved in 26.3, the same way: every block adds up, and
+it knows the three forms a palette takes there.
+
+`kebitx blocks [--all] [--pairs] [--states] [--world <folder>] [--table <file>] [--save <file>]` says which block of one edition is which of the
+other, from both installed games and never typed by hand. Three kinds of evidence count: an English name
+that means one block on each side, the same identifier, and the same picture. Two that agree are
+*Proven*, one is *Likely*, and an identifier shared with nothing else in common is *Doubtful*. A name
+decides first, because identifiers lie: Bedrock's `snow` is Java's `snow_block`, and its `stone_stairs`
+are Java's `cobblestone_stairs`. `--pairs` prints each pair with its evidence, and `--world` counts how
+many of a world's blocks have a pair.
+
+On Java 26.3 and Bedrock 1.26.62 that is 1131 proven, 22 likely and 1 doubtful, with 134 Java blocks and
+205 Bedrock identifiers left without a pair. Most of those differ by state rather than by block (a
+double slab, a lit furnace, `wool` against `white_wool`), and states are not done, so nothing converts
+yet. Bedrock's files also keep older keys (`grass`) while its worlds save newer ones (`grass_block`):
+those are matched when reading a world, and which one to write is still to be proven. Evidence is not
+proof that a conversion loads: only reading a converted world back in the game will say that.
+
+`--states` goes on to block states, from Bedrock to Java. Most of Bedrock's structures come in Java's
+format, and `jigsawstructure_metadata_registry.dat` holds them converted, so the same structure on both
+sides is a conversion made by Mojang. On 1.26.62 that proves 40 states with no contradiction, all of them
+agreeing with the block table, which never saw them. That teaches few rules, so a state also translates
+if its name and values plainly match, and it says that is all it rests on. Everything else stays unknown
+and is listed with what it stopped: what a number means is never guessed.
+
+With `--world`, it also learns from what the game placed in that world. A world holds the game's own
+structures, so where one of those files lines up with the saved blocks, every block says one state in
+both editions' words. Nearly the whole structure has to be there, a structure that looks the same turned
+does not count, and a state needs more than one block and one clear answer. A placement can be turned,
+and its states are turned with it: what turned placements teach is compared with what the others do. On
+one real world of 1027 million blocks that found 88 of 400 structures in 1668 places, compared 426 412
+blocks and proved 160 states, among them which way stairs face; the 73 states both kinds of placement
+answer all agree. In that world 96.25 % of the blocks have no states or a proven one, 0.07 % rest on
+matching words or a rule seen on other blocks, and 3.68 % have a state nothing translates yet, most of
+them `infiniburn_bit` on bedrock. Nothing is converted yet.
+
+What was learned is kept in `crates/kebitx-migrate/data/learned_states.txt`, which comes with kebitx, so
+`--states` needs no world. It is generated, with `--save <file>`, and adds to `--table <file>`. It holds
+states and how many blocks showed each, and of each world only a hash and the version that last opened
+it. A world counts once. One that answers something else makes that state disputed, and a disputed state
+teaches nothing. So far it comes from one world, so no rule has been contrasted with another yet.
+
+`kebitx convert <Bedrock world> --to <new folder>` writes a Bedrock world's terrain as a new Java world.
+The world is only read, the folder must not exist, and neither can be inside the other. Each block goes
+through the block table and the states above, and the report counts what each rests on: proven, resting on
+less, the right block with a state lost, or no pair and left as air, which is never guessed. What was
+written is then read back with the world reader, which shares no code with the writer, and compared block
+by block. On one world of 1213 million blocks that took 84 s and wrote 226 MB: none wrong, 96.25 % of the
+blocks without air proven, 3.68 % with a state lost, and the world's files unchanged.
+
+Water inside a Bedrock block becomes Java's `waterlogged=true` where the Java block has it. The game's
+structures in that world proved only half of that (14 750 blocks with `waterlogged=false`, none of them
+wet, and no structure under water), so those blocks count as resting on less. Water in a block whose
+`waterlogged` is not known here is counted in the report, and so is anything else inside a block. That
+is not the same as Java having none. What kebitx knows of Java's properties comes from the files that
+draw blocks, from the game's structures and from Java worlds: `kebitx blocks --states --world <Java
+world> --save` adds what their palettes say, the block, the property and its values, and nothing else.
+
+What blocks hold comes along: the items in chests and other containers, the loot tables of those
+never opened, and the text of signs. Which Java item a Bedrock one is rests on the same evidence as
+blocks; which block entity a Java block carries comes from the game's own structures, or from its list of
+types, and then it only rests on its name. What is a number in Bedrock and nothing proves (the colour of
+a bed or a banner, a potion's kind, a sign's dye) is left out and counted. On one world, 22 661 block
+entities were written and as many read back, with 5 349 items. `--strict` makes any loss a failure (exit
+code 3), and a world that does not read back as written always is one (exit code 2).
+
+What a conversion does can be chosen, on the command line or in a file given with `--config`, of
+`name = value` lines (`#` starts a comment); a name or value it does not know is an error, never
+skipped:
+
+| Setting | Flag | What it does |
+|---|---|---|
+| `strict = true` | `--strict` | any loss fails the conversion (exit code 3) |
+| `only_proven = true` | `--only-proven` | what rests on less than two kinds of evidence is left out, as if it had no pair |
+| `entities = false` | `--no-entities` | entities are not converted |
+| `block_entities = false` | `--no-block-entities` | what blocks hold is not converted |
+
+What is left out because it was asked for is reported, and is no failure under `strict`.
+
+Entities come along too: where they stand and look, their name, an item on the ground, what a chest
+minecart holds, a villager's profession. Which Java entity a Bedrock one is rests on the game's own list
+of entity types and on each game's English names; Bedrock's `villager_v2`, which shares its name with the
+old `villager`, rests on less. What is a number in Bedrock (a villager's level, a cat's colour) is left
+out and counted. A falling block takes its block along, through the same table as any block. On one
+world, 5 948 of 5 954 entities were written and as many read back.
+
+Double chests are joined: Bedrock keeps where a chest's other half is, Java which half it is, `left`
+or `right`. Which is which comes from the game's own structures, where every double chest has its
+`right` half one quarter turn clockwise from where its `left` one faces. A half is joined only together
+with the other, and one whose other half cannot be joined stays single and is counted. On one world,
+2 014 halves were joined, and each was found beside its other half when the result was read back. Biomes are not converted: all plains. Biomes wait for a source: Bedrock saves them as numbers, and nothing the game
+ships says which number is which biome. Reading
+it back proves the file says what was meant, not that the game agrees. Its chunks, palettes and `level.dat`
+follow a world the game saved, field by field, and a converted world of 1213 million blocks opened in
+Java 26.3 and could be played. In it, what was missing is what the report says: villagers (entities),
+beds (their colour is in a block entity), walls with their sides lost, and trapdoors facing their default.
+
+`kebitx convert <Java world> --to <new folder> --template <Bedrock world>` goes the other way. A Bedrock
+world keeps more than its blocks, and part of it cannot be worked out: its `level.dat`, a dictionary
+each chunk points to, and some of a chunk's own records. Those come from the template, a new world
+Bedrock itself made, flat or not, which is only read; the world converted takes its settings, and
+beyond the converted ground the game generates what the template would. Each block takes its Bedrock
+identifier and all its states, of the type Bedrock worlds save them as; what Java says is translated
+with the same evidence as the other way, and a state Java has nothing for takes the value Bedrock worlds
+have that block in most. Java saves a block in its default state with no properties, so which state
+that is comes from the report Java's own data generator writes, kept in the learned table (`kebitx
+blocks --states --java-report blocks.json --save`). Water inside a block goes to a second layer, as
+Bedrock keeps it, and the heights of each column are worked out. Bedrock also keeps water inside
+some blocks Java's have no `waterlogged` for, as kelp and seagrass: which ones comes from Bedrock worlds,
+kept in the learned table, when they saved a block wet in 999 of 1000 at least, over 1000 blocks. A
+Java block with no pair takes the block it drops, by Java's own loot tables (`kelp_plant` drops `kelp`),
+only if that is one block with a pair, and on less. The nether and the end are written on chunks of the
+template's own dimensions, so a template that has never been there gives them nothing, and says so;
+what is above y 127 in the nether, where Bedrock's ends, is counted and not written. Every part is read back with the world
+reader and compared with what was meant. On a Java 26.3 world of 26 million blocks without air: 88.38 %
+proven, 10.08 % resting on less (blocks no Bedrock world showed yet, and rules seen on other blocks),
+1.52 % with a property lost, 103 blocks left as air, in 5 s and none wrong. Converted back to Java, every
+block came back as the same block, except those the report said were lost. What blocks hold, entities and biomes are
+not converted yet. The converted world
+opened in Bedrock with no error, with its terrain as it was in Java.
 
 ## Desktop app
 
@@ -1107,7 +1230,7 @@ kebitx/
 │   ├── kebitx-build/       # the builder: project file, filters, gate, export, ZIP writer
 │   ├── kebitx-repair/      # repairs: plan, backup, surgical edits, second analysis, rollback
 │   ├── kebitx-migrate/     # Java → Bedrock: report, textures, sounds, models, data, mods
-│   ├── kebitx-world/       # worlds: own reader of Bedrock's LevelDB, and what is saved in it
+│   ├── kebitx-world/       # worlds: own readers of Bedrock's LevelDB and Java's regions
 │   ├── kebitx-java/        # Java Edition: the installed game, analysis of packs and mods
 │   ├── kebitx-ffi/         # the C ABI (include/kebitx.h); a crate with `unsafe`
 │   ├── kebitx-native/      # optional native kernel (`native` feature): the other crate with `unsafe`
@@ -1164,7 +1287,7 @@ Every folder appears when it has code in it, never empty in advance.
 | Phase 3 | `kebitx-repair`: safe, verifiable repairs (done: case, unused) |
 | Phase 4 | `kebitx-migrate`: Java → Bedrock (done: report, textures, pixels, flipbooks, sounds, languages, models, data, mods) |
 | Phase 7 | `kebitx-java`: Java Edition as a target (started: the installed game, analysis of packs and mods) |
-| Phase 9 | `kebitx-world`: worlds with no other tool (started: the reader of Bedrock's LevelDB and the inspector) |
+| Phase 9 | `kebitx-world`: worlds with no other tool (started: readers of Bedrock's LevelDB and Java's regions, and the inspector) |
 | Phase 6 | `kebitx-ffi`: the C ABI, the only crate where `unsafe` may exist; `native/zig/` as its first consumer (done) |
 | A benchmark asks for it | `native/zig/…` for that one hot path, and only while it pays |
 
@@ -1190,7 +1313,7 @@ grouped in bones. Metrics are about cubes, bones and texture space — not polyg
 **Java → Bedrock.** Textures, models, sounds, recipes and data can often be converted or adapted.
 Code written for Forge or Fabric cannot be converted automatically: its behaviour has to be
 reimplemented. Java shaders have no general Bedrock equivalent. Converting whole *worlds*
-is still a job for tools such as Chunker: Kebitx reads Bedrock worlds today, and converting them with
+is still a job for tools such as Chunker: Kebitx reads worlds of both editions today, and converting them with
 its own code is the goal of Phase 9.
 
 ## Contributing

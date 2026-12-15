@@ -602,3 +602,36 @@ fn a_world_with_no_database_is_not_an_empty_world() {
     assert!(analysed.get("inspect").is_none());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A saved Java world has no packs to judge: it says so, and offers to read it.
+#[test]
+fn a_java_world_is_told_apart_and_can_be_read() {
+    use kebitx_core::codec::{crc32, deflate};
+    let dir = std::env::temp_dir().join(format!("kebitx-abi-java-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // an empty compound, compressed as Java compresses its level.dat
+    let raw = [10u8, 0, 0, 0];
+    let mut gz = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+    gz.extend(deflate(&raw));
+    gz.extend(crc32(&raw).to_le_bytes());
+    gz.extend((raw.len() as u32).to_le_bytes());
+    std::fs::write(dir.join("level.dat"), gz).unwrap();
+
+    let r = report(dir.to_str().unwrap()).expect("a report");
+    assert_eq!(r.get("kind").and_then(Json::as_str), Some("Java world"));
+    assert_eq!(r.get("inspect"), Some(&Json::Bool(true)));
+    assert_eq!(r.get("nothing"), Some(&Json::Bool(true)));
+
+    let c = CString::new(dir.to_str().unwrap()).unwrap();
+    // SAFETY: `c` is valid across the call, and no callback is given.
+    let read = unsafe {
+        answer(kebitx_ffi::kebitx_world(
+            c.as_ptr(),
+            None,
+            std::ptr::null_mut(),
+        ))
+    };
+    assert_eq!(read.get("world_view"), Some(&Json::Bool(true)), "{read:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -8,20 +8,28 @@
 //! the installed Java game (`java`).
 
 pub mod adapters;
+pub mod beings;
+pub mod blocks;
 pub mod cem;
 pub mod content;
 pub mod convert;
 pub mod flipbook;
 pub mod functions;
+pub mod held;
 pub mod input;
 pub mod java;
 pub mod lang;
+pub mod learned;
 pub mod loot;
 pub mod models;
 pub mod names;
+pub mod placed;
 pub mod recipes;
 pub mod report;
 pub mod sounds;
+pub mod states;
+pub mod terrain;
+pub mod to_bedrock;
 
 pub use convert::{convert, Converted};
 pub use java::{JavaAssets, JavaJar};

@@ -85,6 +85,33 @@ pub fn map_files_in<T: Send>(
     wanted: impl Fn(&str) -> bool + Sync,
     f: impl Fn(&str, &[u8]) -> Option<T> + Sync,
 ) -> HashMap<String, T> {
+    let mut map = HashMap::new();
+    for (k, v) in in_order(install, kind, wanted, f) {
+        map.insert(k, v); // later sources are higher layers
+    }
+    map
+}
+
+/// `f` on every copy of the wanted files, older layers first: for what the game adds up
+/// layer by layer (`blocks.json`), where a newer file holds only what it changes.
+pub fn every_layer<T: Send>(
+    install: &Path,
+    kind: PackKind,
+    wanted: impl Fn(&str) -> bool + Sync,
+    f: impl Fn(&str, &[u8]) -> Option<T> + Sync,
+) -> Vec<T> {
+    in_order(install, kind, wanted, f)
+        .into_iter()
+        .map(|(_, v)| v)
+        .collect()
+}
+
+fn in_order<T: Send>(
+    install: &Path,
+    kind: PackKind,
+    wanted: impl Fn(&str) -> bool + Sync,
+    f: impl Fn(&str, &[u8]) -> Option<T> + Sync,
+) -> Vec<(String, T)> {
     let mut sources = Vec::new();
     for layer in ordered_layers_in(install, kind) {
         for file in super::catalog::loose_files(&layer) {
@@ -139,13 +166,11 @@ pub fn map_files_in<T: Send>(
         .filter(|(_, b)| !b.is_empty())
         .collect();
     let results = par_map(&files, |(rel, bytes)| f(rel, bytes));
-    let mut map = HashMap::new();
-    for ((k, _), v) in files.into_iter().zip(results) {
-        if let Some(v) = v {
-            map.insert(k, v); // later sources are higher layers
-        }
-    }
-    map
+    files
+        .into_iter()
+        .zip(results)
+        .filter_map(|((k, _), v)| Some((k, v?)))
+        .collect()
 }
 
 #[cfg(test)]

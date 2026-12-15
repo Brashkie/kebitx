@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 kebitx-core.workspace = true
 kebitx-java.workspace = true
+kebitx-world.workspace = true
 
 [dev-dependencies]
 kebitx-build.workspace = true

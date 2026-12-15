@@ -262,3 +262,7 @@ Tipos de bloque
 Tipos de entidad
 Tipos de entidad de bloque
 Cantidad
+Mundo de Java
+Un mundo guardado, sin packs que comprobar: inspecciónalo para ver qué contiene.
+Edición: {0}
+Tamaño: {0} en disco; descomprimido, terreno {1}, entidades {2}; jugadores {3}

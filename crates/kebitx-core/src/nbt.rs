@@ -1,9 +1,12 @@
-//! Little-endian NBT, as Bedrock stores it in `level.dat`.
+//! NBT: little-endian as Bedrock stores it in `level.dat`, big-endian as Java does.
 //!
 //! `level.dat` = 8-byte header (u32 storage version, u32 payload length) then
 //! one named compound tag. The bytes are untrusted like every other input:
 //! every length is checked against the bytes that remain BEFORE anything is
 //! allocated, nesting is bounded, and a malformed file is an `Err`.
+//!
+//! Bedrock also has a third form, for what it sends and for some of its data files:
+//! little-endian with lengths and numbers in varints.
 
 use std::collections::BTreeMap;
 
@@ -40,6 +43,13 @@ impl Nbt {
             _ => None,
         }
     }
+    /// A number or a string, as text: how a block state is compared.
+    pub fn as_text(&self) -> Option<String> {
+        match self {
+            Nbt::String(s) => Some(s.clone()),
+            other => other.as_i64().map(|n| n.to_string()),
+        }
+    }
 }
 
 const MAX_DEPTH: usize = 64;
@@ -47,7 +57,12 @@ const MAX_DEPTH: usize = 64;
 /// Parse a whole `level.dat`: header, then the root compound.
 pub fn parse_level_dat(bytes: &[u8]) -> Result<Nbt, &'static str> {
     let body = bytes.get(8..).ok_or("truncated level.dat header")?;
-    let mut r = Reader { b: body, i: 0 };
+    let mut r = Reader {
+        b: body,
+        i: 0,
+        big: false,
+        network: false,
+    };
     let tag = r.u8()?;
     if tag != 10 {
         return Err("level.dat root is not a compound");
@@ -59,7 +74,30 @@ pub fn parse_level_dat(bytes: &[u8]) -> Result<Nbt, &'static str> {
 /// One named compound at the start of `bytes`, with no file header, and how many
 /// bytes it took: how the game saves things inside a world's database.
 pub fn read_compound(bytes: &[u8]) -> Result<(Nbt, usize), &'static str> {
-    let mut r = Reader { b: bytes, i: 0 };
+    compound_in(bytes, false)
+}
+
+/// The same in Java's byte order: a chunk, or a `level.dat` once uncompressed.
+pub fn read_compound_big(bytes: &[u8]) -> Result<(Nbt, usize), &'static str> {
+    compound_in(bytes, true)
+}
+
+/// The same in Bedrock's network form: lengths and numbers in varints.
+pub fn read_compound_network(bytes: &[u8]) -> Result<(Nbt, usize), &'static str> {
+    compound_with(bytes, false, true)
+}
+
+fn compound_in(bytes: &[u8], big: bool) -> Result<(Nbt, usize), &'static str> {
+    compound_with(bytes, big, false)
+}
+
+fn compound_with(bytes: &[u8], big: bool, network: bool) -> Result<(Nbt, usize), &'static str> {
+    let mut r = Reader {
+        b: bytes,
+        i: 0,
+        big,
+        network,
+    };
     if r.u8()? != 10 {
         return Err("not a compound");
     }
@@ -71,6 +109,10 @@ pub fn read_compound(bytes: &[u8]) -> Result<(Nbt, usize), &'static str> {
 struct Reader<'a> {
     b: &'a [u8],
     i: usize,
+    /// Numbers are big-endian: `arr` hands them over little-endian all the same.
+    big: bool,
+    /// Lengths and integers are varints.
+    network: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -89,12 +131,19 @@ impl<'a> Reader<'a> {
     fn arr<const N: usize>(&mut self) -> Result<[u8; N], &'static str> {
         let mut a = [0u8; N];
         a.copy_from_slice(self.take(N)?);
+        if self.big {
+            a.reverse();
+        }
         Ok(a)
     }
     /// A count, refused if `count * elem` bytes cannot possibly remain: a
     /// hostile file must not make us allocate gigabytes up front.
     fn count(&mut self, elem: usize) -> Result<usize, &'static str> {
-        let n = i32::from_le_bytes(self.arr()?);
+        let n = if self.network {
+            self.int()?
+        } else {
+            i32::from_le_bytes(self.arr()?)
+        };
         let n = usize::try_from(n).map_err(|_| "negative length")?;
         if n.checked_mul(elem)
             .is_none_or(|bytes| bytes > self.remaining())
@@ -103,8 +152,35 @@ impl<'a> Reader<'a> {
         }
         Ok(n)
     }
+    fn varint(&mut self) -> Result<u64, &'static str> {
+        let (mut value, mut shift) = (0u64, 0u32);
+        loop {
+            let byte = self.u8()?;
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Ok(value);
+            }
+            shift += 7;
+            if shift >= 64 {
+                return Err("varint too long");
+            }
+        }
+    }
+    /// An `Int` in the network form: zigzag.
+    fn int(&mut self) -> Result<i32, &'static str> {
+        let v = self.varint()?;
+        Ok(((v >> 1) as i64 ^ -((v & 1) as i64)) as i32)
+    }
+    fn long(&mut self) -> Result<i64, &'static str> {
+        let v = self.varint()?;
+        Ok((v >> 1) as i64 ^ -((v & 1) as i64))
+    }
     fn string(&mut self) -> Result<String, &'static str> {
-        let n = u16::from_le_bytes(self.arr()?) as usize;
+        let n = if self.network {
+            usize::try_from(self.varint()?).map_err(|_| "length overflow")?
+        } else {
+            u16::from_le_bytes(self.arr()?) as usize
+        };
         Ok(String::from_utf8_lossy(self.take(n)?).into_owned())
     }
 
@@ -115,6 +191,8 @@ impl<'a> Reader<'a> {
         Ok(match tag {
             1 => Nbt::Byte(i8::from_le_bytes(self.arr()?)),
             2 => Nbt::Short(i16::from_le_bytes(self.arr()?)),
+            3 if self.network => Nbt::Int(self.int()?),
+            4 if self.network => Nbt::Long(self.long()?),
             3 => Nbt::Int(i32::from_le_bytes(self.arr()?)),
             4 => Nbt::Long(i64::from_le_bytes(self.arr()?)),
             5 => Nbt::Float(f32::from_le_bytes(self.arr()?)),
@@ -147,24 +225,127 @@ impl<'a> Reader<'a> {
                 Nbt::Compound(m)
             }
             11 => {
-                let n = self.count(4)?;
-                let mut v = Vec::with_capacity(n);
+                let n = self.count(if self.network { 1 } else { 4 })?;
+                let mut v = Vec::with_capacity(n.min(4096));
                 for _ in 0..n {
-                    v.push(i32::from_le_bytes(self.arr()?));
+                    v.push(if self.network {
+                        self.int()?
+                    } else {
+                        i32::from_le_bytes(self.arr()?)
+                    });
                 }
                 Nbt::IntArray(v)
             }
             12 => {
-                let n = self.count(8)?;
-                let mut v = Vec::with_capacity(n);
+                let n = self.count(if self.network { 1 } else { 8 })?;
+                let mut v = Vec::with_capacity(n.min(4096));
                 for _ in 0..n {
-                    v.push(i64::from_le_bytes(self.arr()?));
+                    v.push(if self.network {
+                        self.long()?
+                    } else {
+                        i64::from_le_bytes(self.arr()?)
+                    });
                 }
                 Nbt::LongArray(v)
             }
             0 if depth > 0 => return Err("end tag outside a compound"),
             _ => return Err("unknown NBT tag"),
         })
+    }
+}
+
+/// One named compound, with no name, in Java's byte order: what `read_compound_big` reads.
+pub fn write_compound_big(nbt: &Nbt) -> Vec<u8> {
+    let mut out = vec![10, 0, 0];
+    write_payload(nbt, &mut out, true);
+    out
+}
+
+/// The same in Bedrock's byte order: what `read_compound` reads, as a world's database
+/// keeps a block's name and states.
+pub fn write_compound(nbt: &Nbt) -> Vec<u8> {
+    let mut out = vec![10, 0, 0];
+    write_payload(nbt, &mut out, false);
+    out
+}
+
+/// A number's bytes, in the order asked for.
+fn put<const N: usize>(out: &mut Vec<u8>, big: [u8; N], little: [u8; N], is_big: bool) {
+    out.extend(if is_big { big } else { little });
+}
+
+fn tag_of(nbt: &Nbt) -> u8 {
+    match nbt {
+        Nbt::Byte(_) => 1,
+        Nbt::Short(_) => 2,
+        Nbt::Int(_) => 3,
+        Nbt::Long(_) => 4,
+        Nbt::Float(_) => 5,
+        Nbt::Double(_) => 6,
+        Nbt::ByteArray(_) => 7,
+        Nbt::String(_) => 8,
+        Nbt::List(_) => 9,
+        Nbt::Compound(_) => 10,
+        Nbt::IntArray(_) => 11,
+        Nbt::LongArray(_) => 12,
+    }
+}
+
+fn write_string(text: &str, out: &mut Vec<u8>, big: bool) {
+    // the format has room for 65535 bytes: longer is cut, on a whole character
+    let mut end = text.len().min(usize::from(u16::MAX));
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let n = end as u16;
+    put(out, n.to_be_bytes(), n.to_le_bytes(), big);
+    out.extend_from_slice(&text.as_bytes()[..end]);
+}
+
+fn write_payload(nbt: &Nbt, out: &mut Vec<u8>, big: bool) {
+    match nbt {
+        Nbt::Byte(v) => out.push(*v as u8),
+        Nbt::Short(v) => put(out, v.to_be_bytes(), v.to_le_bytes(), big),
+        Nbt::Int(v) => put(out, v.to_be_bytes(), v.to_le_bytes(), big),
+        Nbt::Long(v) => put(out, v.to_be_bytes(), v.to_le_bytes(), big),
+        Nbt::Float(v) => put(out, v.to_be_bytes(), v.to_le_bytes(), big),
+        Nbt::Double(v) => put(out, v.to_be_bytes(), v.to_le_bytes(), big),
+        Nbt::ByteArray(v) => {
+            let n = v.len() as i32;
+            put(out, n.to_be_bytes(), n.to_le_bytes(), big);
+            out.extend_from_slice(v);
+        }
+        Nbt::String(v) => write_string(v, out, big),
+        Nbt::List(v) => {
+            out.push(v.first().map_or(0, tag_of));
+            let n = v.len() as i32;
+            put(out, n.to_be_bytes(), n.to_le_bytes(), big);
+            for item in v {
+                write_payload(item, out, big);
+            }
+        }
+        Nbt::Compound(m) => {
+            for (key, value) in m {
+                out.push(tag_of(value));
+                write_string(key, out, big);
+                write_payload(value, out, big);
+            }
+            out.push(0);
+        }
+        Nbt::IntArray(v) => {
+            let n = v.len() as i32;
+            put(out, n.to_be_bytes(), n.to_le_bytes(), big);
+            for x in v {
+                put(out, x.to_be_bytes(), x.to_le_bytes(), big);
+            }
+        }
+        Nbt::LongArray(v) => {
+            let n = v.len() as i32;
+            put(out, n.to_be_bytes(), n.to_le_bytes(), big);
+            for x in v {
+                put(out, x.to_be_bytes(), x.to_le_bytes(), big);
+            }
+        }
     }
 }
 
@@ -203,6 +384,76 @@ mod tests {
             .and_then(Nbt::as_i64);
         assert_eq!(flag, Some(1));
         assert_eq!(root.get("LevelName"), Some(&Nbt::String("w".into())));
+    }
+
+    #[test]
+    fn what_is_written_in_javas_order_reads_back_the_same() {
+        let value = Nbt::Compound(BTreeMap::from([
+            ("byte".to_string(), Nbt::Byte(-3)),
+            ("short".to_string(), Nbt::Short(-300)),
+            ("int".to_string(), Nbt::Int(-70000)),
+            ("long".to_string(), Nbt::Long(i64::MIN)),
+            ("float".to_string(), Nbt::Float(1.5)),
+            ("double".to_string(), Nbt::Double(-2.25)),
+            ("bytes".to_string(), Nbt::ByteArray(vec![1, 2, 255])),
+            ("text".to_string(), Nbt::String("año".to_string())),
+            ("none".to_string(), Nbt::List(Vec::new())),
+            (
+                "list".to_string(),
+                Nbt::List(vec![Nbt::Int(1), Nbt::Int(2)]),
+            ),
+            ("ints".to_string(), Nbt::IntArray(vec![-1, 7])),
+            ("longs".to_string(), Nbt::LongArray(vec![-1, i64::MAX])),
+            (
+                "inner".to_string(),
+                Nbt::Compound(BTreeMap::from([("a".to_string(), Nbt::Byte(1))])),
+            ),
+        ]));
+        let bytes = write_compound_big(&value);
+        let (back, used) = read_compound_big(&bytes).unwrap();
+        assert_eq!(back, value);
+        assert_eq!(used, bytes.len());
+        // and in Bedrock's order, which is another file
+        let little = write_compound(&value);
+        assert_ne!(little, bytes);
+        let (back, used) = read_compound(&little).unwrap();
+        assert_eq!(back, value);
+        assert_eq!(used, little.len());
+    }
+
+    #[test]
+    fn the_network_form() {
+        // { name: "a:b", states: { n: -3 (zigzag 5), big: 300 (zigzag 600), s: "x" } }
+        let mut b = vec![10, 0, 8, 4];
+        b.extend(b"name");
+        b.extend([3]);
+        b.extend(b"a:b");
+        b.extend([10, 6]);
+        b.extend(b"states");
+        b.extend([3, 1, b'n', 5]);
+        b.extend([3, 3]);
+        b.extend(b"big");
+        b.extend([0xd8, 0x04]);
+        b.extend([8, 1, b's', 1, b'x']);
+        b.extend([0, 0]);
+        let (nbt, used) = read_compound_network(&b).unwrap();
+        assert_eq!(used, b.len());
+        let states = nbt.get("states").unwrap();
+        assert_eq!(states.get("n").and_then(Nbt::as_i64), Some(-3));
+        assert_eq!(states.get("big").and_then(Nbt::as_text), Some("300".into()));
+        assert_eq!(states.get("s").and_then(Nbt::as_text), Some("x".into()));
+        for cut in 0..b.len() {
+            assert!(read_compound_network(&b[..cut]).is_err());
+        }
+        // a varint that never ends, and a length far past the file
+        assert!(read_compound_network(&[
+            10, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+        ])
+        .is_err());
+        assert!(read_compound_network(&[10, 0, 8, 0xff, 0xff, 0xff, 0x7f]).is_err());
+        assert!(
+            read_compound_network(&[10, 0, 9, 1, b'x', 1, 0xfe, 0xff, 0xff, 0xff, 0x0f]).is_err()
+        );
     }
 
     #[test]

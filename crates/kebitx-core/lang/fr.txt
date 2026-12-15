@@ -262,3 +262,7 @@ Types de bloc
 Types d'entité
 Types d'entité de bloc
 Quantité
+Monde Java
+Un monde enregistré, sans packs à vérifier : inspectez-le pour voir ce qu'il contient.
+Édition : {0}
+Taille : {0} sur disque ; décompressé, terrain {1}, entités {2} ; joueurs {3}

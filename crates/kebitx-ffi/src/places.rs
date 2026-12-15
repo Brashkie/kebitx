@@ -122,6 +122,18 @@ pub fn find(bedrock: &[PathBuf], java: &[PathBuf]) -> Vec<Place> {
         add(&mut out, found);
     }
 
+    let java_worlds = java
+        .iter()
+        .flat_map(|dir| children(&dir.join("saves")))
+        .filter(|p| kebitx_world::java::is_world(p))
+        .map(|path| Place {
+            what: "Java world",
+            name: folder_name(&path),
+            path,
+        })
+        .collect();
+    add(&mut out, java_worlds);
+
     let packs = java
         .iter()
         .flat_map(|dir| children(&dir.join("resourcepacks")))

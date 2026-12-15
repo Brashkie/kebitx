@@ -1,0 +1,1273 @@
+//! What a Java world has saved: its region files, read with kebitx's own code.
+//!
+//! A region file (`r.X.Z.mca`) has a table of 1024 chunks, each one compressed NBT.
+//! The names read here are the ones in the game's own classes (`SerializableChunkData`,
+//! `RegionFileVersion`, `LevelResource`), and these layouts are known:
+//!
+//! - since 26.1, `dimensions/<namespace>/<key>/{region,entities}` and `players/data`;
+//! - before it, `region`, `DIM-1/region`, `DIM1/region` and `playerdata`, with entities
+//!   in `entities` since 1.17, or inside each chunk before that.
+//!
+//! Chunks saved since 1.18 hold `sections`; before, a `Level` compound with `Sections`.
+//! Since 1.13 a section has a palette; before, numbers this does not translate, so
+//! those are counted as an old format. Nothing here writes.
+//!
+//! [`for_each_section`] says where each block is, for those saved since 1.18.
+
+use crate::bedrock::{counted_state, Bounds, Dimension, World};
+use kebitx_core::codec::inflate::{gunzip, zlib_decompress};
+use kebitx_core::filesystem::{all_files, read_limited};
+use kebitx_core::nbt::{read_compound_big, Nbt};
+use kebitx_core::par::{par_map, threads};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+const SECTOR: usize = 4096;
+const CHUNKS_IN_REGION: usize = 1024;
+const SECTION_BLOCKS: usize = 4096;
+/// More than any chunk or region of a real world: past this it is damage.
+const MAX_CHUNK: usize = 256 << 20;
+const MAX_REGION: u64 = 2 << 30;
+/// The first data version whose indices do not cross from one long to the next
+/// (20w17a, on the way to 1.16).
+const FIRST_UNCROSSED: i64 = 2529;
+
+/// Is this folder a Java world? Its `level.dat` is compressed; Bedrock's is not.
+pub fn is_world(dir: &Path) -> bool {
+    let Ok(bytes) = read_limited(&dir.join("level.dat"), 64 << 20) else {
+        return false;
+    };
+    bytes.starts_with(&[0x1f, 0x8b]) && !dir.join("db").is_dir()
+}
+
+struct DimensionFolder {
+    number: i32,
+    name: Option<String>,
+    root: PathBuf,
+}
+
+/// Where each dimension keeps its files, in whichever layout this world has.
+fn dimension_folders(world: &Path) -> Vec<DimensionFolder> {
+    let mut out = Vec::new();
+    let mut custom = 1000;
+    if let Ok(namespaces) = std::fs::read_dir(world.join("dimensions")) {
+        let mut namespaces: Vec<PathBuf> = namespaces.flatten().map(|e| e.path()).collect();
+        namespaces.sort();
+        for namespace in namespaces {
+            let Ok(keys) = std::fs::read_dir(&namespace) else {
+                continue;
+            };
+            let mut keys: Vec<PathBuf> = keys.flatten().map(|e| e.path()).collect();
+            keys.sort();
+            for root in keys {
+                let text = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_string());
+                let (Some(ns), Some(key)) = (text(&namespace), text(&root)) else {
+                    continue;
+                };
+                let (number, name) = match (ns.as_str(), key.as_str()) {
+                    ("minecraft", "overworld") => (0, None),
+                    ("minecraft", "the_nether") => (1, None),
+                    ("minecraft", "the_end") => (2, None),
+                    _ => {
+                        custom += 1;
+                        (custom, Some(format!("{ns}:{key}")))
+                    }
+                };
+                out.push(DimensionFolder { number, name, root });
+            }
+        }
+    }
+    for (number, sub) in [(0, ""), (1, "DIM-1"), (2, "DIM1")] {
+        let root = if sub.is_empty() {
+            world.to_path_buf()
+        } else {
+            world.join(sub)
+        };
+        if root.join("region").is_dir() && !out.iter().any(|d| d.number == number) {
+            out.push(DimensionFolder {
+                number,
+                name: None,
+                root,
+            });
+        }
+    }
+    out
+}
+
+fn region_files(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "mca"))
+        .collect();
+    files.sort();
+    files
+}
+
+/// `r.-1.2.mca` -> (-1, 2).
+fn region_position(path: &Path) -> Option<(i32, i32)> {
+    let name = path.file_name()?.to_str()?;
+    let mut parts = name.strip_prefix("r.")?.strip_suffix(".mca")?.split('.');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+// ------------------------------------------------------------------ LZ4
+
+/// One LZ4 block into `out`, with nothing read outside either. `None` on damage.
+fn lz4_block(src: &[u8], size: usize, out: &mut Vec<u8>) -> Option<()> {
+    let start = out.len();
+    let mut at = 0;
+    while at < src.len() {
+        let token = *src.get(at)?;
+        at += 1;
+        let extended = |base: usize, at: &mut usize| -> Option<usize> {
+            let mut n = base;
+            if base == 15 {
+                loop {
+                    let more = *src.get(*at)?;
+                    *at += 1;
+                    n = n.checked_add(usize::from(more))?;
+                    if more != 255 {
+                        break;
+                    }
+                }
+            }
+            Some(n)
+        };
+        let literals = extended(usize::from(token >> 4), &mut at)?;
+        let end = at.checked_add(literals)?;
+        out.extend_from_slice(src.get(at..end)?);
+        at = end;
+        if at == src.len() {
+            break; // the last sequence has literals only
+        }
+        let distance = usize::from(u16::from_le_bytes([*src.get(at)?, *src.get(at + 1)?]));
+        at += 2;
+        let length = extended(usize::from(token & 15), &mut at)?.checked_add(4)?;
+        let written = out.len() - start;
+        if distance == 0 || distance > written || written.checked_add(length)? > size {
+            return None;
+        }
+        // byte by byte: the copy may run over what it has just written
+        let from = out.len() - distance;
+        for i in 0..length {
+            out.push(out[from + i]);
+        }
+    }
+    (out.len() - start == size).then_some(())
+}
+
+/// The block stream of lz4-java, which is what the game writes: not LZ4's own frame
+/// format. Its checksums are not verified: NBT that does not parse is reported anyway.
+fn lz4_stream(data: &[u8], limit: usize) -> Option<Vec<u8>> {
+    const HEADER: usize = 21;
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    loop {
+        let header = data.get(at..at.checked_add(HEADER)?)?;
+        if &header[..8] != b"LZ4Block" {
+            return None;
+        }
+        let method = header[8] & 0xF0;
+        let stored = u32::from_le_bytes(header[9..13].try_into().ok()?) as usize;
+        let size = u32::from_le_bytes(header[13..17].try_into().ok()?) as usize;
+        at += HEADER;
+        if size == 0 && stored == 0 {
+            return Some(out);
+        }
+        if out.len().checked_add(size)? > limit {
+            return None;
+        }
+        let body = data.get(at..at.checked_add(stored)?)?;
+        match method {
+            0x10 => {
+                if stored != size {
+                    return None;
+                }
+                out.extend_from_slice(body);
+            }
+            0x20 => lz4_block(body, size, &mut out)?,
+            _ => return None,
+        }
+        at += stored;
+    }
+}
+
+fn decompress(kind: u8, data: &[u8]) -> Option<Vec<u8>> {
+    match kind {
+        1 => gunzip(data, MAX_CHUNK).ok(),
+        2 => zlib_decompress(data, MAX_CHUNK).ok(),
+        3 => Some(data.to_vec()),
+        4 => lz4_stream(data, MAX_CHUNK),
+        _ => None,
+    }
+}
+
+// ------------------------------------------------------------------ regions
+
+/// Each chunk of a region file, uncompressed: `visit(index, bytes)`. Returns how
+/// many could not be read. `index` says x and z within the region.
+fn each_chunk(path: &Path, visit: &mut dyn FnMut(usize, &[u8])) -> u64 {
+    let Ok(file) = read_limited(path, MAX_REGION) else {
+        return 1;
+    };
+    // an empty region file is what the game leaves when nothing was saved in it
+    if file.is_empty() {
+        return 0;
+    }
+    let Some(table) = file.get(..SECTOR) else {
+        return 1;
+    };
+    let position = region_position(path);
+    let mut unreadable = 0;
+    for index in 0..CHUNKS_IN_REGION {
+        let at = index * 4;
+        let entry = u32::from_be_bytes([table[at], table[at + 1], table[at + 2], table[at + 3]]);
+        let (offset, sectors) = ((entry >> 8) as usize, entry & 255);
+        if offset == 0 && sectors == 0 {
+            continue;
+        }
+        let read = (|| -> Option<Vec<u8>> {
+            let start = offset.checked_mul(SECTOR)?;
+            let length = u32::from_be_bytes(file.get(start..start + 4)?.try_into().ok()?) as usize;
+            let kind = *file.get(start + 4)?;
+            if kind & 0x80 != 0 {
+                // too large for the region: in a file of its own beside it
+                let (rx, rz) = position?;
+                let x = rx.checked_mul(32)?.checked_add((index % 32) as i32)?;
+                let z = rz.checked_mul(32)?.checked_add((index / 32) as i32)?;
+                let outside = path.parent()?.join(format!("c.{x}.{z}.mcc"));
+                let bytes = read_limited(&outside, MAX_REGION).ok()?;
+                return decompress(kind & 0x7F, &bytes);
+            }
+            let body = file.get(start + 5..start.checked_add(4)?.checked_add(length)?)?;
+            decompress(kind, body)
+        })();
+        match read {
+            Some(bytes) => visit(index, &bytes),
+            None => unreadable += 1,
+        }
+    }
+    unreadable
+}
+
+fn text<'a>(nbt: &'a Nbt, key: &str) -> Option<&'a str> {
+    match nbt.get(key)? {
+        Nbt::String(s) => Some(s),
+        _ => None,
+    }
+}
+
+fn list<'a>(nbt: &'a Nbt, key: &str) -> &'a [Nbt] {
+    match nbt.get(key) {
+        Some(Nbt::List(items)) => items,
+        _ => &[],
+    }
+}
+
+/// A block of a palette, and its properties, in every form the game has written:
+///
+/// - `"minecraft:air"`, since 26, when no block of the palette has properties;
+/// - `{"": "minecraft:air"}`, the same in a palette where another block has them, because a
+///   list holds one type of thing;
+/// - `{id, properties}`, since 26;
+/// - `{Name, Properties}`, before it.
+pub fn palette_entry(entry: &Nbt) -> Option<(&str, Option<&Nbt>)> {
+    if let Nbt::String(name) = entry {
+        return Some((name, None));
+    }
+    if let Some(name) = text(entry, "") {
+        return Some((name, None));
+    }
+    let name = text(entry, "id").or_else(|| text(entry, "Name"))?;
+    let props = entry.get("properties").or_else(|| entry.get("Properties"));
+    Some((name, props))
+}
+
+/// The blocks of a section's palette and packed indices. `Err` is damage.
+fn count_section(
+    palette: &[Nbt],
+    data: Option<&Nbt>,
+    data_version: i64,
+    blocks: &mut BTreeMap<String, u64>,
+    block_states: &mut BTreeMap<String, u64>,
+) -> Result<(), ()> {
+    let names: Vec<(&str, Option<&Nbt>)> = palette
+        .iter()
+        .map(|entry| palette_entry(entry).ok_or(()))
+        .collect::<Result<_, _>>()?;
+    let states = |i: usize| counted_state(names[i].0, names[i].1);
+    if names.is_empty() {
+        return Err(());
+    }
+    let longs: &[i64] = match data {
+        Some(Nbt::LongArray(longs)) => longs,
+        // the game itself refuses this: "Missing values for non-zero storage"
+        Some(_) => return Err(()),
+        None if names.len() == 1 => {
+            *blocks.entry(names[0].0.to_string()).or_default() += SECTION_BLOCKS as u64;
+            *block_states.entry(states(0)).or_default() += SECTION_BLOCKS as u64;
+            return Ok(());
+        }
+        None => return Err(()),
+    };
+    // never fewer than 4 bits an index, whatever the palette
+    let bits = (usize::BITS - (names.len() - 1).leading_zeros()).max(4) as usize;
+    if bits > 16 {
+        return Err(());
+    }
+    let mask = (1u64 << bits) - 1;
+    let mut counts = vec![0u64; names.len()];
+    if data_version >= FIRST_UNCROSSED {
+        let per_long = 64 / bits;
+        if longs.len() != SECTION_BLOCKS.div_ceil(per_long) {
+            return Err(());
+        }
+        let mut left = SECTION_BLOCKS;
+        for &long in longs {
+            let mut word = long as u64;
+            for _ in 0..per_long.min(left) {
+                *counts.get_mut((word & mask) as usize).ok_or(())? += 1;
+                word >>= bits;
+            }
+            left = left.saturating_sub(per_long);
+        }
+    } else {
+        // before 1.16, one index may start in a long and end in the next
+        if longs.len() != (SECTION_BLOCKS * bits).div_ceil(64) {
+            return Err(());
+        }
+        for block in 0..SECTION_BLOCKS {
+            let bit = block * bits;
+            let (word, shift) = (bit / 64, bit % 64);
+            let mut value = (longs[word] as u64) >> shift;
+            if shift + bits > 64 {
+                value |= (*longs.get(word + 1).ok_or(())? as u64) << (64 - shift);
+            }
+            *counts.get_mut((value & mask) as usize).ok_or(())? += 1;
+        }
+    }
+    for (i, count) in counts.into_iter().enumerate() {
+        if count > 0 {
+            *blocks.entry(names[i].0.to_string()).or_default() += count;
+            *block_states.entry(states(i)).or_default() += count;
+        }
+    }
+    Ok(())
+}
+
+/// What one region file adds, to fold into the world.
+#[derive(Default)]
+struct Part {
+    number: i32,
+    name: Option<String>,
+    dimension: Dimension,
+    blocks: BTreeMap<String, u64>,
+    block_states: BTreeMap<String, u64>,
+    entities: BTreeMap<String, u64>,
+    block_entities: BTreeMap<String, u64>,
+    terrain_bytes: u64,
+    entity_bytes: u64,
+    old_sections: u64,
+    unreadable: u64,
+}
+
+fn tally(items: &[Nbt], key: &str, map: &mut BTreeMap<String, u64>) {
+    for item in items {
+        *map.entry(text(item, key).unwrap_or("?").to_string())
+            .or_default() += 1;
+    }
+}
+
+fn read_terrain_chunk(part: &mut Part, index: usize, region: Option<(i32, i32)>, bytes: &[u8]) {
+    part.terrain_bytes += bytes.len() as u64;
+    let Ok((root, _)) = read_compound_big(bytes) else {
+        part.unreadable += 1;
+        return;
+    };
+    let data_version = root.get("DataVersion").and_then(Nbt::as_i64).unwrap_or(0);
+    // before 1.18 everything hangs from `Level`, under other names
+    let chunk = root.get("Level").unwrap_or(&root);
+    let position = |key: &str, from_index: Option<i32>| {
+        chunk
+            .get(key)
+            .and_then(Nbt::as_i64)
+            .map(|v| v as i32)
+            .or(from_index)
+    };
+    let derived_x = region.map(|(rx, _)| rx.wrapping_mul(32).wrapping_add((index % 32) as i32));
+    let derived_z = region.map(|(_, rz)| rz.wrapping_mul(32).wrapping_add((index / 32) as i32));
+    if let (Some(x), Some(z)) = (position("xPos", derived_x), position("zPos", derived_z)) {
+        let d = &mut part.dimension;
+        if d.chunks == 0 {
+            d.bounds = Bounds {
+                min_x: x,
+                max_x: x,
+                min_z: z,
+                max_z: z,
+            };
+        } else {
+            d.bounds.min_x = d.bounds.min_x.min(x);
+            d.bounds.max_x = d.bounds.max_x.max(x);
+            d.bounds.min_z = d.bounds.min_z.min(z);
+            d.bounds.max_z = d.bounds.max_z.max(z);
+        }
+    }
+    part.dimension.chunks += 1;
+    let modern = chunk.get("sections").is_some();
+    let sections = list(chunk, if modern { "sections" } else { "Sections" });
+    for section in sections {
+        let (palette, data) = if modern {
+            let Some(states) = section.get("block_states") else {
+                continue; // only light: no blocks saved here
+            };
+            (list(states, "palette"), states.get("data"))
+        } else if section.get("Palette").is_some() {
+            (list(section, "Palette"), section.get("BlockStates"))
+        } else if section.get("Blocks").is_some() {
+            part.dimension.subchunks += 1;
+            part.old_sections += 1;
+            continue;
+        } else {
+            continue;
+        };
+        part.dimension.subchunks += 1;
+        if count_section(
+            palette,
+            data,
+            data_version,
+            &mut part.blocks,
+            &mut part.block_states,
+        )
+        .is_err()
+        {
+            part.unreadable += 1;
+        }
+    }
+    let block_entities = if modern {
+        "block_entities"
+    } else {
+        "TileEntities"
+    };
+    tally(list(chunk, block_entities), "id", &mut part.block_entities);
+    // inside the chunk until 1.17; after that, in their own files
+    tally(list(chunk, "Entities"), "id", &mut part.entities);
+    tally(list(chunk, "entities"), "id", &mut part.entities);
+}
+
+fn read_entity_chunk(part: &mut Part, bytes: &[u8]) {
+    part.entity_bytes += bytes.len() as u64;
+    match read_compound_big(bytes) {
+        Ok((root, _)) => tally(list(&root, "Entities"), "id", &mut part.entities),
+        Err(_) => part.unreadable += 1,
+    }
+}
+
+fn read_level_dat(world_dir: &Path, world: &mut World) {
+    world.name = world_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let Ok(bytes) = read_limited(&world_dir.join("level.dat"), 64 << 20) else {
+        return;
+    };
+    let Some((root, _)) = gunzip(&bytes, 256 << 20)
+        .ok()
+        .and_then(|raw| read_compound_big(&raw).ok())
+    else {
+        world.unreadable += 1;
+        return;
+    };
+    let Some(data) = root.get("Data") else {
+        return;
+    };
+    if let Some(name) = text(data, "LevelName").filter(|n| !n.trim().is_empty()) {
+        world.name = name.to_string();
+    }
+    world.version = data
+        .get("Version")
+        .and_then(|v| text(v, "Name"))
+        .map(str::to_string);
+    world.seed = data
+        .get("WorldGenSettings")
+        .and_then(|w| w.get("seed"))
+        .and_then(Nbt::as_i64)
+        .or_else(|| data.get("RandomSeed").and_then(Nbt::as_i64));
+}
+
+fn is_player_file(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "dat")
+}
+
+/// Reads a whole Java world. `step` is told how far along it is, and false stops it:
+/// then `Ok(None)`. Reads, and never writes.
+pub fn inspect(
+    world_dir: &Path,
+    step: &mut dyn FnMut(usize, usize) -> bool,
+) -> Result<Option<World>, String> {
+    if !is_world(world_dir) {
+        return Err("not a Java world: no compressed level.dat".to_string());
+    }
+    let mut world = World {
+        java: true,
+        ..Default::default()
+    };
+    read_level_dat(world_dir, &mut world);
+
+    struct Job {
+        path: PathBuf,
+        is_entities: bool,
+        number: i32,
+        name: Option<String>,
+    }
+    let mut jobs = Vec::new();
+    for d in dimension_folders(world_dir) {
+        for path in region_files(&d.root.join("region")) {
+            jobs.push(Job {
+                path,
+                is_entities: false,
+                number: d.number,
+                name: d.name.clone(),
+            });
+        }
+        for path in region_files(&d.root.join("entities")) {
+            jobs.push(Job {
+                path,
+                is_entities: true,
+                number: d.number,
+                name: d.name.clone(),
+            });
+        }
+    }
+    let batch = (threads() * 2).max(1);
+    let total = jobs.chunks(batch).count().max(1);
+    for (i, group) in jobs.chunks(batch).enumerate() {
+        if !step(i, total) {
+            return Ok(None);
+        }
+        let parts = par_map(group, |job| {
+            let mut part = Part {
+                number: job.number,
+                name: job.name.clone(),
+                ..Default::default()
+            };
+            let region = region_position(&job.path);
+            let bad = each_chunk(&job.path, &mut |index, bytes| {
+                if job.is_entities {
+                    read_entity_chunk(&mut part, bytes);
+                } else {
+                    read_terrain_chunk(&mut part, index, region, bytes);
+                }
+            });
+            part.unreadable += bad;
+            part
+        });
+        for part in parts {
+            fold(&mut world, part);
+        }
+    }
+    for file in all_files(world_dir) {
+        let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+        world.disk_bytes += size;
+    }
+    for folder in ["players/data", "playerdata"] {
+        let Ok(entries) = std::fs::read_dir(world_dir.join(folder)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if is_player_file(&path) {
+                world.players += 1;
+                world.sizes.players += entry.metadata().map(|m| m.len()).unwrap_or(0);
+            }
+        }
+    }
+    Ok(Some(world))
+}
+
+/// The palette entry of each block of a section: `y * 256 + z * 16 + x`. `None` is damage.
+fn section_indices(entries: usize, data: Option<&Nbt>) -> Option<Vec<u16>> {
+    let longs: &[i64] = match data {
+        Some(Nbt::LongArray(longs)) => longs,
+        Some(_) => return None,
+        None if entries == 1 => return Some(vec![0; SECTION_BLOCKS]),
+        None => return None,
+    };
+    let bits = (usize::BITS - entries.checked_sub(1)?.leading_zeros()).max(4) as usize;
+    if bits > 16 {
+        return None;
+    }
+    let per_long = 64 / bits;
+    if longs.len() != SECTION_BLOCKS.div_ceil(per_long) {
+        return None;
+    }
+    let mask = (1u64 << bits) - 1;
+    let mut out = Vec::with_capacity(SECTION_BLOCKS);
+    for &long in longs {
+        let mut word = long as u64;
+        for _ in 0..per_long.min(SECTION_BLOCKS - out.len()) {
+            let index = (word & mask) as usize;
+            if index >= entries {
+                return None;
+            }
+            out.push(index as u16);
+            word >>= bits;
+        }
+    }
+    Some(out)
+}
+
+/// What [`for_each_section`] tells of each section.
+pub type SectionVisit<'a> = dyn FnMut(i32, i32, i32, i32, &[String], &[u16]) + 'a;
+
+/// Each section of a world saved since 1.18 that can be read: its dimension, x, its height in
+/// sixteens, z, its palette as `World::block_states` says them, and an entry for each block.
+/// Returns how many could not be read. Reads, and never writes.
+pub fn for_each_section(world_dir: &Path, each: &mut SectionVisit) -> Result<u64, String> {
+    if !is_world(world_dir) {
+        return Err("not a Java world: no compressed level.dat".to_string());
+    }
+    let mut unreadable = 0;
+    for d in dimension_folders(world_dir) {
+        for path in region_files(&d.root.join("region")) {
+            let mut bad = 0;
+            unreadable += each_chunk(&path, &mut |_, bytes| {
+                let Ok((root, _)) = read_compound_big(bytes) else {
+                    bad += 1;
+                    return;
+                };
+                let position = |key: &str| root.get(key).and_then(Nbt::as_i64).map(|v| v as i32);
+                let (Some(x), Some(z)) = (position("xPos"), position("zPos")) else {
+                    bad += 1;
+                    return;
+                };
+                for section in list(&root, "sections") {
+                    let (Some(states), Some(y)) = (
+                        section.get("block_states"),
+                        section.get("Y").and_then(Nbt::as_i64),
+                    ) else {
+                        continue;
+                    };
+                    let palette: Option<Vec<String>> = list(states, "palette")
+                        .iter()
+                        .map(|entry| {
+                            let (name, props) = palette_entry(entry)?;
+                            Some(counted_state(name, props))
+                        })
+                        .collect();
+                    let read = palette.and_then(|palette| {
+                        let indices = section_indices(palette.len(), states.get("data"))?;
+                        Some((palette, indices))
+                    });
+                    match read {
+                        Some((palette, indices)) => {
+                            each(d.number, x, y as i32, z, &palette, &indices);
+                        }
+                        None => bad += 1,
+                    }
+                }
+            });
+            unreadable += bad;
+        }
+    }
+    Ok(unreadable)
+}
+
+fn fold(world: &mut World, part: Part) {
+    let d = world.dimensions.entry(part.number).or_default();
+    if d.name.is_none() {
+        d.name = part.name;
+    }
+    let (first, b) = (d.chunks == 0, part.dimension.bounds);
+    if part.dimension.chunks > 0 {
+        if first {
+            d.bounds = b;
+        } else {
+            d.bounds.min_x = d.bounds.min_x.min(b.min_x);
+            d.bounds.max_x = d.bounds.max_x.max(b.max_x);
+            d.bounds.min_z = d.bounds.min_z.min(b.min_z);
+            d.bounds.max_z = d.bounds.max_z.max(b.max_z);
+        }
+    }
+    d.chunks += part.dimension.chunks;
+    d.subchunks += part.dimension.subchunks;
+    for (name, count) in part.blocks {
+        *world.blocks.entry(name).or_default() += count;
+    }
+    for (state, count) in part.block_states {
+        *world.block_states.entry(state).or_default() += count;
+    }
+    for (name, count) in part.entities {
+        *world.entities.entry(name).or_default() += count;
+    }
+    for (name, count) in part.block_entities {
+        *world.block_entities.entry(name).or_default() += count;
+    }
+    world.sizes.terrain += part.terrain_bytes;
+    world.sizes.entities += part.entity_bytes;
+    world.old_subchunks += part.old_sections;
+    world.unreadable += part.unreadable;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kebitx_core::codec::{crc32, deflate, zlib_compress};
+    use kebitx_core::nbt::Nbt;
+
+    /// NBT as Java saves it, big-endian: only the types these worlds need.
+    fn write_payload(v: &Nbt, out: &mut Vec<u8>) {
+        match v {
+            Nbt::Int(n) => out.extend(n.to_be_bytes()),
+            Nbt::String(s) => {
+                out.extend((s.len() as u16).to_be_bytes());
+                out.extend(s.as_bytes());
+            }
+            Nbt::LongArray(l) => {
+                out.extend((l.len() as i32).to_be_bytes());
+                for n in l {
+                    out.extend(n.to_be_bytes());
+                }
+            }
+            Nbt::List(items) => {
+                out.push(items.first().map_or(0, tag_of));
+                out.extend((items.len() as i32).to_be_bytes());
+                for item in items {
+                    write_payload(item, out);
+                }
+            }
+            Nbt::Compound(m) => {
+                for (key, value) in m {
+                    out.push(tag_of(value));
+                    out.extend((key.len() as u16).to_be_bytes());
+                    out.extend(key.as_bytes());
+                    write_payload(value, out);
+                }
+                out.push(0);
+            }
+            _ => unreachable!("not needed here"),
+        }
+    }
+    fn tag_of(v: &Nbt) -> u8 {
+        match v {
+            Nbt::Int(_) => 3,
+            Nbt::String(_) => 8,
+            Nbt::List(_) => 9,
+            Nbt::Compound(_) => 10,
+            Nbt::LongArray(_) => 12,
+            _ => unreachable!(),
+        }
+    }
+    fn file_nbt(root: &Nbt) -> Vec<u8> {
+        let mut out = vec![10, 0, 0];
+        write_payload(root, &mut out);
+        out
+    }
+    fn obj(fields: Vec<(&str, Nbt)>) -> Nbt {
+        Nbt::Compound(
+            fields
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+        )
+    }
+    fn s(text: &str) -> Nbt {
+        Nbt::String(text.to_string())
+    }
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+        out.extend(deflate(data));
+        out.extend(crc32(data).to_le_bytes());
+        out.extend((data.len() as u32).to_le_bytes());
+        out
+    }
+    fn palette(names: &[&str]) -> Nbt {
+        Nbt::List(names.iter().map(|n| obj(vec![("Name", s(n))])).collect())
+    }
+
+    /// Indices packed the way a version of the game does, from a function of the block.
+    fn packed(names: usize, crossing: bool, index_of: impl Fn(usize) -> u64) -> Nbt {
+        let bits = (usize::BITS - (names - 1).leading_zeros()).max(4) as usize;
+        let mut longs: Vec<u64>;
+        if crossing {
+            longs = vec![0; (4096 * bits).div_ceil(64)];
+            for block in 0..4096 {
+                let bit = block * bits;
+                let (word, shift) = (bit / 64, bit % 64);
+                longs[word] |= index_of(block) << shift;
+                if shift + bits > 64 {
+                    longs[word + 1] |= index_of(block) >> (64 - shift);
+                }
+            }
+        } else {
+            let per = 64 / bits;
+            longs = vec![0; 4096usize.div_ceil(per)];
+            for block in 0..4096 {
+                longs[block / per] |= index_of(block) << ((block % per) * bits);
+            }
+        }
+        Nbt::LongArray(longs.into_iter().map(|l| l as i64).collect())
+    }
+
+    /// A region file with these chunks at these indices, each in the given format.
+    fn region(chunks: &[(usize, u8, Vec<u8>)]) -> Vec<u8> {
+        let mut file = vec![0u8; SECTOR * 2];
+        for (index, kind, body) in chunks {
+            let sector = file.len() / SECTOR;
+            let mut record = ((body.len() + 1) as u32).to_be_bytes().to_vec();
+            record.push(*kind);
+            record.extend(body);
+            let sectors = record.len().div_ceil(SECTOR);
+            record.resize(sectors * SECTOR, 0);
+            file.extend(record);
+            let entry = ((sector as u32) << 8) | sectors as u32;
+            file[index * 4..index * 4 + 4].copy_from_slice(&entry.to_be_bytes());
+        }
+        file
+    }
+
+    fn lz4_literal_stream(data: &[u8]) -> Vec<u8> {
+        // a real LZ4 block: one back-reference, then the rest as literals
+        let mut body = vec![0x1F, data[0]];
+        body.extend(1u16.to_le_bytes());
+        // a run of data[0]s after the first: the back-reference with distance 1
+        let runs = data.iter().take_while(|b| **b == data[0]).count();
+        assert!(runs >= 20, "the test's data starts with a run");
+        let mut length = runs - 1 - 4;
+        length -= 15;
+        while length >= 255 {
+            body.push(255);
+            length -= 255;
+        }
+        body.push(length as u8);
+        let rest = &data[runs..];
+        let mut token_len = rest.len();
+        if token_len >= 15 {
+            body.push(0xF0);
+            token_len -= 15;
+            while token_len >= 255 {
+                body.push(255);
+                token_len -= 255;
+            }
+            body.push(token_len as u8);
+        } else {
+            body.push((token_len as u8) << 4);
+        }
+        body.extend(rest);
+        let mut out = b"LZ4Block".to_vec();
+        out.push(0x20);
+        out.extend((body.len() as u32).to_le_bytes());
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(0u32.to_le_bytes());
+        out.extend(body);
+        out.extend(b"LZ4Block");
+        out.push(0x10);
+        out.extend([0u8; 12]);
+        out
+    }
+
+    fn temp_world(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("kebitx-java-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let level = obj(vec![(
+            "Data",
+            obj(vec![
+                ("LevelName", s("Prueba")),
+                ("Version", obj(vec![("Name", s("26.3"))])),
+            ]),
+        )]);
+        std::fs::write(dir.join("level.dat"), gzip(&file_nbt(&level))).unwrap();
+        dir
+    }
+
+    fn write(path: PathBuf, bytes: &[u8]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn modern_chunk(x: i32, z: i32) -> Vec<u8> {
+        // 5 names need 4 bits (the least); half stone, half dirt
+        let five = [
+            "minecraft:air",
+            "minecraft:stone",
+            "minecraft:dirt",
+            "a:b",
+            "a:c",
+        ];
+        let chunk = obj(vec![
+            ("DataVersion", Nbt::Int(5023)),
+            ("xPos", Nbt::Int(x)),
+            ("zPos", Nbt::Int(z)),
+            (
+                "sections",
+                Nbt::List(vec![
+                    obj(vec![
+                        ("Y", Nbt::Int(0)),
+                        (
+                            "block_states",
+                            obj(vec![
+                                ("palette", palette(&five)),
+                                ("data", packed(5, false, |b| 1 + (b % 2) as u64)),
+                            ]),
+                        ),
+                    ]),
+                    // one name, and no data: all of it that block
+                    obj(vec![
+                        ("Y", Nbt::Int(1)),
+                        (
+                            "block_states",
+                            obj(vec![("palette", palette(&["minecraft:air"]))]),
+                        ),
+                    ]),
+                    // only light
+                    obj(vec![("Y", Nbt::Int(2))]),
+                ]),
+            ),
+            (
+                "block_entities",
+                Nbt::List(vec![
+                    obj(vec![("id", s("minecraft:chest"))]),
+                    obj(vec![("id", s("minecraft:chest"))]),
+                ]),
+            ),
+        ]);
+        file_nbt(&chunk)
+    }
+
+    #[test]
+    fn reads_a_world_as_26_saves_it() {
+        let dir = temp_world("new");
+        let root = dir.join("dimensions/minecraft");
+        write(
+            root.join("overworld/region/r.0.0.mca"),
+            &region(&[
+                (0, 2, zlib_compress(&modern_chunk(0, 0))),
+                (33, 2, zlib_compress(&modern_chunk(1, 1))),
+            ]),
+        );
+        // an empty region file, as the game leaves them
+        write(root.join("overworld/region/r.5.5.mca"), &[]);
+        let entities = obj(vec![(
+            "Entities",
+            Nbt::List(vec![
+                obj(vec![("id", s("minecraft:zombie"))]),
+                obj(vec![("id", s("minecraft:cow"))]),
+            ]),
+        )]);
+        write(
+            root.join("overworld/entities/r.0.0.mca"),
+            &region(&[(0, 2, zlib_compress(&file_nbt(&entities)))]),
+        );
+        write(
+            root.join("the_nether/region/r.-1.0.mca"),
+            &region(&[(31, 1, gzip(&modern_chunk(-1, 0)))]),
+        );
+        write(
+            dir.join("dimensions/mymod/caves/region/r.0.0.mca"),
+            &region(&[(0, 3, modern_chunk(7, 7))]),
+        );
+        write(dir.join("players/data/abc.dat"), b"x");
+        write(dir.join("players/data/def.dat"), b"x");
+        write(dir.join("players/data/def.dat_old"), b"x");
+        assert!(is_world(&dir));
+
+        let w = inspect(&dir, &mut |_, _| true).unwrap().unwrap();
+        assert_eq!(w.name, "Prueba");
+        assert_eq!(w.version.as_deref(), Some("26.3"));
+        assert_eq!(w.unreadable, 0);
+        // four chunks with two sections of blocks each
+        assert_eq!(w.total_blocks(), 4 * 2 * 4096);
+        assert_eq!(w.blocks["minecraft:stone"], 4 * 2048);
+        assert_eq!(w.blocks["minecraft:dirt"], 4 * 2048);
+        assert_eq!(w.blocks["minecraft:air"], 4 * 4096);
+        assert_eq!(w.block_entities["minecraft:chest"], 8);
+        assert_eq!(w.entities["minecraft:zombie"], 1);
+        assert_eq!(w.players, 2);
+        let over = &w.dimensions[&0];
+        assert_eq!((over.chunks, over.subchunks), (2, 4));
+        assert_eq!(
+            over.bounds,
+            Bounds {
+                min_x: 0,
+                max_x: 1,
+                min_z: 0,
+                max_z: 1
+            }
+        );
+        assert_eq!(w.dimensions[&1].chunks, 1);
+        let custom = w.dimensions.values().find(|d| d.name.is_some()).unwrap();
+        assert_eq!(custom.name.as_deref(), Some("mymod:caves"));
+        assert_eq!(custom.chunks, 1);
+        assert!(w.disk_bytes > 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every version's way of packing: the same blocks must come out.
+    #[test]
+    fn indices_crossing_longs_and_not_are_both_read() {
+        for names in [2usize, 16, 17, 33, 300, 4096] {
+            let all: Vec<String> = (0..names).map(|i| format!("b{i}")).collect();
+            let refs: Vec<&str> = all.iter().map(String::as_str).collect();
+            let index = |b: usize| (b % names) as u64;
+            for (crossing, version) in [(false, 5023), (true, 1976)] {
+                let data = packed(names, crossing, index);
+                let mut blocks = BTreeMap::new();
+                count_section(
+                    list_of(&refs).as_slice(),
+                    Some(&data),
+                    version,
+                    &mut blocks,
+                    &mut BTreeMap::new(),
+                )
+                .unwrap();
+                assert_eq!(blocks.values().sum::<u64>(), 4096, "{names} {crossing}");
+                for (i, name) in all.iter().enumerate() {
+                    let want = (0..4096).filter(|b| b % names == i).count() as u64;
+                    assert_eq!(blocks.get(name).copied().unwrap_or(0), want);
+                }
+            }
+        }
+    }
+    fn list_of(names: &[&str]) -> Vec<Nbt> {
+        names.iter().map(|n| obj(vec![("Name", s(n))])).collect()
+    }
+
+    #[test]
+    fn older_worlds_and_the_old_format_are_said() {
+        let dir = temp_world("old");
+        let palette_section = obj(vec![
+            ("Palette", palette(&["minecraft:stone", "minecraft:air"])),
+            ("BlockStates", packed(2, true, |b| (b % 2) as u64)),
+        ]);
+        let numeric_section = obj(vec![("Blocks", Nbt::LongArray(vec![]))]);
+        let chunk = obj(vec![
+            ("DataVersion", Nbt::Int(1976)),
+            (
+                "Level",
+                obj(vec![
+                    ("xPos", Nbt::Int(3)),
+                    ("zPos", Nbt::Int(4)),
+                    ("Sections", Nbt::List(vec![palette_section])),
+                    (
+                        "TileEntities",
+                        Nbt::List(vec![obj(vec![("id", s("minecraft:sign"))])]),
+                    ),
+                    (
+                        "Entities",
+                        Nbt::List(vec![obj(vec![("id", s("minecraft:pig"))])]),
+                    ),
+                ]),
+            ),
+        ]);
+        let ancient = obj(vec![(
+            "Level",
+            obj(vec![("Sections", Nbt::List(vec![numeric_section]))]),
+        )]);
+        write(
+            dir.join("region/r.0.0.mca"),
+            &region(&[
+                (0, 2, zlib_compress(&file_nbt(&chunk))),
+                (1, 2, zlib_compress(&file_nbt(&ancient))),
+            ]),
+        );
+        write(
+            dir.join("DIM1/region/r.0.0.mca"),
+            &region(&[(0, 2, zlib_compress(&modern_chunk(0, 0)))]),
+        );
+        write(dir.join("playerdata/abc.dat"), b"x");
+
+        let w = inspect(&dir, &mut |_, _| true).unwrap().unwrap();
+        // half of the old section, and half of the one in the end
+        assert_eq!(w.blocks["minecraft:stone"], 2048 + 2048);
+        assert_eq!(w.block_entities["minecraft:sign"], 1);
+        assert_eq!(w.entities["minecraft:pig"], 1);
+        assert_eq!(w.old_subchunks, 1);
+        assert_eq!(w.players, 1);
+        assert_eq!(w.dimensions[&0].chunks, 2);
+        assert_eq!(w.dimensions[&2].chunks, 1, "DIM1 is the end");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_chunk_outside_its_region_and_lz4_are_read() {
+        let dir = temp_world("mcc");
+        let chunk = modern_chunk(2, 0);
+        // the record says it is outside: its bytes are in c.2.0.mcc, by its index
+        write(
+            dir.join("region/r.0.0.mca"),
+            &region(&[(2, 0x82, Vec::new())]),
+        );
+        write(dir.join("region/c.2.0.mcc"), &zlib_compress(&chunk));
+        let mut stream = vec![9u8; 40];
+        stream.extend(b"then literals");
+        assert_eq!(
+            lz4_stream(&lz4_literal_stream(&stream), 1 << 20).unwrap(),
+            stream
+        );
+        let w = inspect(&dir, &mut |_, _| true).unwrap().unwrap();
+        assert_eq!(w.unreadable, 0);
+        assert_eq!(w.dimensions[&0].chunks, 1);
+        assert_eq!(w.total_blocks(), 2 * 4096);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn damage_is_counted_never_a_crash() {
+        let dir = temp_world("damage");
+        let good = zlib_compress(&modern_chunk(0, 0));
+        let mut bad = good.clone();
+        let middle = bad.len() / 2;
+        bad[middle] ^= 0xFF;
+        let mut bad_region = region(&[
+            (0, 2, good.clone()),
+            (1, 2, bad),
+            (2, 2, b"not zlib at all".to_vec()),
+            (3, 9, good),
+        ]);
+        // and a table entry past the end of the file
+        bad_region[16..20].copy_from_slice(&0xFFFF_FF01u32.to_be_bytes());
+        write(dir.join("region/r.0.0.mca"), &bad_region);
+        write(dir.join("region/r.0.1.mca"), b"too short for a table");
+        let w = inspect(&dir, &mut |_, _| true).unwrap().unwrap();
+        assert!(w.unreadable >= 4, "{}", w.unreadable);
+        assert_eq!(w.dimensions[&0].chunks, 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let mut seed = 0xBEEF_1234u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let chunk = modern_chunk(0, 0);
+        let lz = lz4_literal_stream(&[7u8; 64]);
+        for _ in 0..4000 {
+            let mut changed = chunk.clone();
+            for _ in 0..1 + next() % 8 {
+                let at = next() as usize % changed.len();
+                changed[at] = next() as u8;
+            }
+            let mut part = Part::default();
+            read_terrain_chunk(&mut part, 0, None, &changed);
+            let mut l = lz.clone();
+            let at = next() as usize % l.len();
+            l[at] = next() as u8;
+            let _ = lz4_stream(&l, 1 << 20);
+        }
+    }
+
+    #[test]
+    fn neither_bedrock_nor_nothing_is_taken_for_java() {
+        let dir = temp_world("not");
+        std::fs::write(dir.join("level.dat"), [10, 0, 0, 0, 1, 2, 3, 4]).unwrap();
+        assert!(!is_world(&dir));
+        assert!(inspect(&dir, &mut |_, _| true).is_err());
+        assert!(!is_world(Path::new("no/such/world")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_stop_is_a_stop() {
+        let dir = temp_world("stop");
+        write(
+            dir.join("region/r.0.0.mca"),
+            &region(&[(0, 2, zlib_compress(&modern_chunk(0, 0)))]),
+        );
+        assert!(inspect(&dir, &mut |_, _| false).unwrap().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_palette_in_either_form_of_the_game() {
+        let of = |id: &str, name: &str, prop: &str| {
+            Nbt::Compound(BTreeMap::from([
+                (id.to_string(), Nbt::String(name.to_string())),
+                (
+                    prop.to_string(),
+                    Nbt::Compound(BTreeMap::from([(
+                        "axis".to_string(),
+                        Nbt::String("y".to_string()),
+                    )])),
+                ),
+            ]))
+        };
+        for (id, prop) in [("Name", "Properties"), ("id", "properties")] {
+            let (mut blocks, mut states) = (BTreeMap::new(), BTreeMap::new());
+            let palette = [of(id, "minecraft:oak_log", prop)];
+            count_section(&palette, None, 4000, &mut blocks, &mut states).unwrap();
+            assert_eq!(blocks["minecraft:oak_log"], 4096);
+            assert_eq!(states["minecraft:oak_log|axis=y"], 4096, "{id}");
+        }
+        // with no properties, as chunks of 26 say it: alone, or wrapped beside one that has them
+        let plain = Nbt::String("minecraft:stone".to_string());
+        let wrapped = Nbt::Compound(BTreeMap::from([(String::new(), plain.clone())]));
+        for palette in [[plain], [wrapped]] {
+            let (mut blocks, mut states) = (BTreeMap::new(), BTreeMap::new());
+            count_section(&palette, None, 5023, &mut blocks, &mut states).unwrap();
+            assert_eq!(states["minecraft:stone|"], 4096);
+        }
+        // anything else is still damage, and not an empty section
+        let palette = [of("other", "minecraft:oak_log", "x")];
+        let (mut blocks, mut states) = (BTreeMap::new(), BTreeMap::new());
+        assert!(count_section(&palette, None, 4000, &mut blocks, &mut states).is_err());
+    }
+
+    /// The game's own structures: real compressed big-endian NBT, with palettes,
+    /// from the game's own hands. Skipped where it is not installed.
+    #[test]
+    fn the_games_own_nbt_files_are_all_read() {
+        use kebitx_core::codec::zip::ZipArchive;
+        let Some(base) = std::env::var_os("APPDATA").map(PathBuf::from) else {
+            return;
+        };
+        let versions = base.join(".minecraft/versions");
+        let Some(jar) = std::fs::read_dir(&versions).ok().and_then(|dirs| {
+            dirs.flatten().find_map(|d| {
+                let name = d.file_name().to_string_lossy().to_string();
+                let jar = d.path().join(format!("{name}.jar"));
+                jar.is_file().then_some(jar)
+            })
+        }) else {
+            return;
+        };
+        let zip = ZipArchive::open(&jar).unwrap();
+        let names: Vec<String> = zip
+            .names()
+            .filter(|n| n.starts_with("data/minecraft/structure/") && n.ends_with(".nbt"))
+            .cloned()
+            .collect();
+        assert!(names.len() > 100, "{}", names.len());
+        let mut palettes = 0;
+        for name in &names {
+            let bytes = zip.read(name, 64 << 20).unwrap();
+            let raw = gunzip(&bytes, 256 << 20).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let (root, used) = read_compound_big(&raw).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(used, raw.len(), "{name}");
+            if let Some(Nbt::List(items)) = root.get("palette") {
+                assert!(items.iter().all(|i| text(i, "Name").is_some()), "{name}");
+                palettes += 1;
+            }
+        }
+        assert!(palettes > 100, "{palettes}");
+    }
+
+    /// A real world, when one is named. It never changes what it reads.
+    #[test]
+    fn a_real_java_world_when_there_is_one() {
+        let Some(path) = std::env::var_os("KEBITX_TEST_JAVA_WORLD") else {
+            return;
+        };
+        let w = inspect(Path::new(&path), &mut |_, _| true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(w.unreadable, 0);
+        let parts: u64 = w.dimensions.values().map(|d| d.subchunks).sum();
+        assert_eq!(w.total_blocks(), (parts - w.old_subchunks) * 4096);
+        assert!(w.dimensions.values().any(|d| d.chunks > 0));
+    }
+}

@@ -432,11 +432,40 @@ which converts terrain both ways but leaves most entities behind.
 - [x] Read a Bedrock world: its LevelDB and Mojang's compression, with the DEFLATE already here
 - [x] World inspector: dimensions, chunks, what blocks and entities it holds, what its size goes on
 - [ ] Compare it with a world's packs: entities and blocks saved that no pack here defines
-- [ ] Read a Java world: Anvil regions, on the NBT already here
-- [ ] A block table for both editions, from each game's own data, proven and not typed by hand
-- [ ] Convert terrain in both directions, with a report of what did not convert
+- [x] Read a Java world: Anvil regions, on the NBT already here, in the layouts of 26.1 and before
+- [x] Read a world the game itself saved in Java
+- [x] A block table for both editions, from each game's own data, with its evidence and not typed by hand
+- [x] Block states, what the game itself proves: its own structures, in both forms, from Bedrock to Java
+- [x] More states: line up a structure the game placed in a real world with its file, block by block
+- [x] The same with turned placements, their states turned, and checked against the others
+- [x] Keep what is learned beyond one run: a table that does not need a world at hand
+- [ ] Contrast that table with other worlds: it comes from one
+- [ ] The rest of the states: what no structure holds, and those Java has no equivalent for
+- [ ] The blocks one game splits and the other does not: a double slab, `wool` against `white_wool`
+- [ ] Which identifier Bedrock writes today: its files keep older keys, so a world must prove it
+- [x] Convert terrain from Bedrock to Java, with a report of what did not convert, read back block by block
+- [x] Write what a world the game saved has: chunks, palettes, `level.dat`, `world_gen_settings.dat`
+- [x] Open a converted world in Java: it loads and can be played
+- [x] What blocks hold: items, loot tables and the text of signs
+- [x] Double chests: Bedrock pairs them in their block entity, Java in the block's state
+- [x] Entities: villagers and the rest, with what is proven of each
+- [x] Settings for a conversion, typed errors, one reading of the world
+- [x] What a falling block carries
+- [ ] A villager's level and trades, a cat's colour: numbers with no proof yet
+- [ ] Directions the game's structures did not show: trapdoors, doors, walls' sides
+- [x] Convert terrain from Java to Bedrock, on a template Bedrock made, read back part by part
+- [x] Java's default states, from the report of Java's own data generator
+- [x] Open a converted world in Bedrock: it loads, with its terrain as in Java
+- [x] Java to Bedrock: the nether and the end, each on the template's own dimension
+- [x] Java to Bedrock: water inside the blocks Bedrock keeps wet, from Bedrock worlds
+- [ ] Java to Bedrock: what blocks hold and entities
+- [ ] Java to Bedrock: wall torches, the sides of fences and walls, beds: no proof yet
+- [x] Water inside other blocks, as `waterlogged`: written, and not fully proven yet
+- [x] Java's block properties from Java worlds' palettes, kept in the learned table
+- [ ] More of them: dripstone and coral were in no world read so far
+- [ ] Biomes: Bedrock saves numbers, and no file of the game says which is which; plains until then
 - [ ] Entities, signs, chests and inventories: where Chunker stops
-- [ ] Prove it: the same world converted and read back, block by block
+- [x] Prove it: the same world converted and read back, block by block (both ways)
 
 **More for packs and add-ons.**
 
