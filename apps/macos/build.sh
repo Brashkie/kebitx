@@ -26,7 +26,7 @@ lipo -create "${engines[@]}" -output "$app/Contents/Frameworks/libkebitx_ffi.dyl
 install_name_tool -id @rpath/libkebitx_ffi.dylib "$app/Contents/Frameworks/libkebitx_ffi.dylib"
 
 # the logo as numbers: Apple's clang may be too old for #embed
-od -An -v -tu1 "$root/apps/desktop/src/logo96.bgra" | tr -s ' ' ',' | sed 's/^,//; s/,*$/,/' >"$work/logo96.inc"
+od -An -v -tu1 "$root/apps/desktop/src/logo96.bgra" | tr -s ' \n' '\n' | sed '/^$/d; s/$/,/' >"$work/logo96.inc"
 src=$root/apps/desktop/src
 clang -arch arm64 -arch x86_64 -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers \
     -fstack-protector-strong -DLOGO_AS_NUMBERS -I "$work" -I "$src" \

@@ -46,7 +46,7 @@ built=$work/package
 mkdir -p "$built"
 out=${out:-$work/kebitx-$version.apk}
 # the logo as numbers: the NDK's clang may be too old for #embed
-od -An -v -tu1 "$root/apps/desktop/src/logo96.bgra" | tr -s ' ' ',' | sed 's/^,//; s/$/,/' >"$work/logo96.inc"
+od -An -v -tu1 "$root/apps/desktop/src/logo96.bgra" | tr -s ' \n' '\n' | sed '/^$/d; s/$/,/' >"$work/logo96.inc"
 # 16384: the pages of memory of newer phones
 export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384"
 for abi in "${abis[@]}"; do
