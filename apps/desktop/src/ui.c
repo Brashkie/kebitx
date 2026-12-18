@@ -68,6 +68,7 @@ enum {
     B_CANCEL,
     B_USE,
     B_BACK,
+    B_ACCESS,
     BUTTONS
 };
 #define TILES 4
@@ -87,10 +88,14 @@ static const Palette day = {0xf5f3fb, 0xffffff, 0xffffff, 0xf9f8fd, 0xdbd5ec, 0x
                             0x9333ea, 0x087c9e, 0x04805a, 0xc81e3c, 0xaa6900, 0x7c3aed, 0x5b21b6, 0xffffff};
 
 static const unsigned char logo[] = {
+#ifdef LOGO_AS_NUMBERS
+#include "logo96.inc" /* a compiler with no #embed: the build writes it from the picture */
+#else
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wc23-extensions"
 #embed "logo96.bgra"
 #pragma clang diagnostic pop
+#endif
 };
 
 #define ITEMS_MOST 40
@@ -121,7 +126,7 @@ static struct {
     unsigned step, steps;
     int phase;
 
-    char *path, *fingerprint, *backup, *made, *targets, *commands;
+    char *path, *opened, *package, *fingerprint, *backup, *made, *targets, *commands;
     int can_inspect, can_convert, can_compare;
 
     char *header, *summary, *detail, *details;
@@ -157,6 +162,15 @@ static struct {
 
     Rect buttons[BUTTONS], tiles[TILES], path_rect, hero, filter_rect, list, rows, detail_rect, bar;
     int shown[BUTTONS], compact, hot;
+    Rect area;
+    int area_known, narrow, locked;
+    int slide; /* how much of the first row is above the list, in pixels */
+    struct {
+        int down, dragging, x, y, from_x, from_y;
+        uint32_t time;
+        float speed, rest; /* pixels a millisecond, and what is left to move */
+        int detail;        /* it moves the text below, not the list */
+    } finger;
     uint32_t last_click;
     long last_row;
 } ui;
@@ -373,7 +387,8 @@ static void rebuild_view(void) {
             ui.view[ui.view_count++] = i;
     }
     ui.chosen = -1;
-    ui.top = 0;
+    ui.top = ui.slide = 0;
+    ui.finger.speed = 0;
     ui.dirty = 1;
 }
 
@@ -476,6 +491,8 @@ static void forget_open(void) {
     ui.can_inspect = ui.can_convert = ui.can_compare = 0;
     set(&ui.targets, NULL);
     set(&ui.commands, NULL);
+    set(&ui.opened, NULL);
+    set(&ui.package, NULL);
 }
 
 static void say(const char *header, const char *summary, Verdict verdict) {
@@ -533,9 +550,15 @@ static void show_analysis(const char *json) {
         return;
     }
     const Report *r = &ui.report;
+    if (r->path && ui.path && strcmp(r->path, ui.path) != 0) {
+        /* a file of the game: from here on, what it holds */
+        set(&ui.opened, ui.path);
+        set(&ui.path, r->path);
+    }
     ui.can_inspect = r->inspect;
     ui.can_convert = r->convert;
     ui.can_compare = r->compare;
+    set(&ui.package, r->package);
     set(&ui.targets, r->targets);
     set(&ui.commands, r->targets ? r->details : NULL);
     if (r->cancelled) {
@@ -545,7 +568,7 @@ static void show_analysis(const char *json) {
     if (r->nothing) {
         say(r->kind, r->summary, r->inspect || r->targets ? VERDICT_NONE : VERDICT_NOTHING);
         ui.tiles_known = 0;
-        if (r->inspect || r->targets) recent_add(ui.path);
+        if (r->inspect || r->targets) recent_add(ui.opened ? ui.opened : ui.path);
         else set(&ui.path, NULL);
         return;
     }
@@ -560,7 +583,7 @@ static void show_analysis(const char *json) {
     char *head = malloc(room);
     if (head) snprintf(head, room, extra ? "%s: %s, %s" : "%s: %s%s", r->kind, line ? line : "", extra ? extra : "");
     say(head, r->summary, r->broken == 0 ? VERDICT_GOOD : VERDICT_BAD);
-    recent_add(ui.path);
+    recent_add(ui.opened ? ui.opened : ui.path);
     free(line);
     free(extra);
     free(head);
@@ -658,6 +681,15 @@ static void show_places(const char *json) {
         report_free(&r);
     }
     refresh_list();
+    ui.locked = ui.system.access && !ui.system.access(0);
+    if (ui.locked) {
+        say(T("Kebitx needs to read your files"), T("Allow it to find the packs and worlds on this phone. They stay on it: nothing is sent anywhere."), VERDICT_NONE);
+        return;
+    }
+    if (ui.system.touch) {
+        say(T("What do you want to check?"), T("Choose a folder or a file, or open a .mcpack, .mcaddon or .mcworld with Kebitx from any other app."), VERDICT_NONE);
+        return;
+    }
     say(T("What do you want to check?"),
         ui.place_count ? T("These are on this computer: double-click one, or press Enter. For anything else, type or paste a path, choose a folder or a file, or drop one on this window.")
                        : T("Nothing to check in the game's usual places. Type or paste a path, choose a folder or a file, or drop one on this window."),
@@ -781,8 +813,13 @@ static void go_home(void) {
     start_job(JOB_PLACES, "", NULL, T("Looking for Minecraft..."));
 }
 
+static void keyboard(int up) {
+    if (ui.system.keyboard) ui.system.keyboard(up);
+}
+
 void ui_open(const char *path) {
     if (!ui.ready || ui.busy) return;
+    keyboard(0);
     if (!path) {
         go_home();
         return;
@@ -808,7 +845,7 @@ static void analyse_typed(void) {
     size_t n = strlen(start);
     while (n && (start[n - 1] == ' ' || start[n - 1] == '"' || start[n - 1] == '\'')) start[--n] = '\0';
     if (!n) return;
-    if (ui.path && strcmp(start, ui.path) == 0) analyse_again();
+    if (ui.path && (strcmp(start, ui.path) == 0 || (ui.opened && strcmp(start, ui.opened) == 0))) analyse_again();
     else ui_open(start);
 }
 
@@ -918,8 +955,10 @@ static void build_now(int asking) {
 
 static void on_entry(void *to, const char *name, int is_folder) {
     (void)to;
-    size_t n = strlen(name);
-    int archive = n > 4 && (strcmp(name + n - 4, ".jar") == 0 || strcmp(name + n - 4, ".zip") == 0);
+    static const char *const endings[] = {".jar", ".zip", ".mcpack", ".mcaddon", ".mcworld", ".mctemplate"};
+    const char *dot = strrchr(name, '.');
+    int archive = 0;
+    for (size_t i = 0; dot && i < sizeof(endings) / sizeof(endings[0]); i++) archive |= strlen(dot) == strlen(endings[i]) && has_text(dot, endings[i]);
     if (!is_folder && !(ui.browsing == BROWSE_FILE && archive)) return;
     /* hidden folders stay out, but the game's own is the one people look for */
     if (name[0] == '.' && strcmp(name, ".minecraft") != 0 && strcmp(name, ".local") != 0 && strcmp(name, ".var") != 0) return;
@@ -1096,19 +1135,27 @@ static void answer(int yes) {
     free(name);
 }
 
+/* What it can be packed into. A file that was opened and repaired goes back to one: that comes next. */
+static int repaired_file(void) { return ui.has_report && ui.report.kept && ui.opened && ui.package && ui.backup; }
+static const char *package_kind(void) { return !ui.has_report ? NULL : repaired_file() ? ui.package : ui.report.package; }
+
 static int has_button(int b) {
     int report = ui.has_report && !ui.home;
     if (ui.browsing) return b == B_USE ? ui.browsing != BROWSE_FILE : b == B_BACK;
     if (b == B_USE || b == B_BACK || !ui.ready) return 0;
+    if (b == B_ACCESS) return ui.home && ui.locked && !ui.busy;
     if (b == B_CANCEL) return ui.busy && can_stop(ui.running);
     if (ui.busy) return 0;
     switch (b) {
     case B_PREVIEW: return report && ui.path && !ui.inspecting && !ui.fingerprint && !ui.report.nothing && ui.verdict == VERDICT_BAD;
     case B_APPLY: return ui.fingerprint != NULL;
     case B_UNDO: return ui.backup != NULL;
-    case B_SHOW: return ui.path != NULL || (ui.home && ui.chosen >= 0);
+    case B_SHOW:
+        /* a copy in the app's own folder, where no other app on a phone can look */
+        if (ui.system.touch && ui.opened && !ui.made) return 0;
+        return ui.path != NULL || (ui.home && ui.chosen >= 0);
     case B_COPY: return report && ui.report.row_count > 0;
-    case B_PACKAGE: return report && ui.path && ui.report.package;
+    case B_PACKAGE: return report && ui.path && package_kind();
     case B_WORLD: return ui.path && ui.can_inspect && (!ui.inspecting || ui.converted);
     case B_CONVERT: return ui.path && ui.can_convert;
     case B_COMPARE: return ui.path && ui.can_compare;
@@ -1118,10 +1165,11 @@ static int has_button(int b) {
 }
 
 static int is_primary(int b) {
-    if (b == B_USE) return 1;
+    if (b == B_USE || b == B_ACCESS) return 1;
     if (b == B_SHOW) return ui.made != NULL;
     if (b == B_BUILD) return ui.targets != NULL && !ui.made;
     if (ui.made) return 0;
+    if (b == B_PACKAGE) return repaired_file();
     if (b == B_WORLD) return ui.has_report && ui.report.nothing && !ui.targets;
     return b == B_APPLY || b == B_PREVIEW;
 }
@@ -1147,13 +1195,14 @@ static const char *button_label(int b) {
     case B_CANCEL: return T("Cancel");
     case B_USE: return T("Use this folder");
     case B_BACK: return T("Back");
+    case B_ACCESS: return T("Allow access");
     default: return "";
     }
 }
 
 static Icon button_icon(int b) {
     static const Icon icons[BUTTONS] = {ICON_HOME, ICON_FOLDER, ICON_FILE,  ICON_GLOBE, ICON_SUN,     ICON_PLAY,   ICON_LIST,  ICON_EYE,   ICON_WRENCH, ICON_UNDO,
-                                        ICON_FOLDER, ICON_COPY, ICON_BOX,   ICON_GLOBE, ICON_SWAP,    ICON_COLUMNS, ICON_HAMMER, ICON_CROSS, ICON_CHECK,  ICON_BACK};
+                                        ICON_FOLDER, ICON_COPY, ICON_BOX,   ICON_GLOBE, ICON_SWAP,    ICON_COLUMNS, ICON_HAMMER, ICON_CROSS, ICON_CHECK,  ICON_BACK, ICON_CHECK};
     return icons[b];
 }
 
@@ -1212,7 +1261,7 @@ static void press(int b) {
         break;
     case B_COPY: copy_report(); break;
     case B_PACKAGE:
-        set(&ui.pending, ui.report.package);
+        set(&ui.pending, package_kind());
         if (ui.report.broken > 0) {
             char number[32];
             snprintf(number, sizeof(number), "%ld", ui.report.broken);
@@ -1229,6 +1278,7 @@ static void press(int b) {
     case B_BUILD: build_now(1); break;
     case B_USE: use_folder(ui.folder); break;
     case B_BACK: leave_browsing(); break;
+    case B_ACCESS: ui.system.access(1); break;
     default: break;
     }
 }
@@ -1236,16 +1286,21 @@ static void press(int b) {
 /* ---------- the list, chosen from ---------- */
 
 static int px(int design) { return (int)((float)design * ui.scale + 0.5f); }
-static int row_height(void) { return px(30); }
+static int row_height(void) { return px(ui.narrow ? 58 : ui.system.touch ? 44 : 30); }
+/* Anything a finger has to find is larger. */
+static int tall_of(int design) { return px(ui.system.touch && design < 44 ? 44 : design); }
 static long rows_shown(void) {
     long n = ui.rows.h / row_height();
     return n > 0 ? n : 1;
 }
 
 static void clamp_top(void) {
-    long highest = (long)ui.view_count - rows_shown();
-    if (ui.top > highest) ui.top = highest;
-    if (ui.top < 0) ui.top = 0;
+    long all = (long)ui.view_count * row_height(), at = ui.top * row_height() + ui.slide, highest = all - ui.rows.h;
+    if (!ui.slide) highest = ((long)ui.view_count - rows_shown()) * row_height(); /* row by row, as a wheel goes */
+    if (at >= highest) at = highest, ui.finger.speed = ui.finger.detail ? ui.finger.speed : 0;
+    if (at < 0) at = 0;
+    ui.top = at / row_height();
+    ui.slide = (int)(at % row_height());
 }
 
 static void choose_row(long row) {
@@ -1253,8 +1308,8 @@ static void choose_row(long row) {
     if (row < 0) row = 0;
     if (row >= (long)ui.view_count) row = (long)ui.view_count - 1;
     ui.chosen = row;
-    if (row < ui.top) ui.top = row;
-    if (row >= ui.top + rows_shown()) ui.top = row - rows_shown() + 1;
+    if (row <= ui.top) ui.top = row, ui.slide = 0;
+    if (row >= ui.top + rows_shown()) ui.top = row - rows_shown() + 1, ui.slide = 0;
     size_t i = ui.view[row];
     if (ui.browsing) {
         set_detail(NULL);
@@ -1295,28 +1350,123 @@ static void activate_row(long row) {
 /* ---------- where everything is ---------- */
 
 static int button_width(int b) {
-    if (ui.compact && b >= B_SHOW && b <= B_PACKAGE) return px(40);
+    if (!ui.narrow && ui.compact && b >= B_SHOW && b <= B_PACKAGE) return px(40);
     const char *label = button_label(b);
     return text_width(FACE_REGULAR, px(14), label, strlen(label)) + px(46);
 }
 
+static long lines_of(Canvas *c, Face face, int size, uint32_t color, Rect r, const char *text, long from);
+
+/* How many lines a text takes in that width. */
+static int line_count(Face face, int size, int wide, const char *text) { return (int)lines_of(NULL, face, size, 0, (Rect){0, 0, wide, 0}, text, 0); }
+
+static void button(int b, Rect r) {
+    ui.buttons[b] = r;
+    ui.shown[b] = 1;
+}
+
+/* A phone: one column, what is open on top, and what it can do at the bottom. */
+static void layout_narrow(void) {
+    Rect a = ui.area;
+    int m = px(12), gap = px(8), x = a.x + m, wide = a.w - m * 2, y = a.y, finger = px(44);
+    int low = a.h < px(480); /* with the keyboard up, or lying on its side */
+    button(B_THEME, (Rect){a.x + a.w - px(4) - finger, y + px(4), finger, finger});
+    button(B_LANGUAGE, (Rect){a.x + a.w - px(4) - finger * 2, y + px(4), finger, finger});
+    y += px(62);
+
+    int nav = px(56), bottom = a.y + a.h;
+    if (!low) {
+        bottom -= nav;
+        for (int i = B_HOME; i <= B_FILE; i++) button(i, (Rect){a.x + (i - B_HOME) * (a.w / 3), bottom, a.w / 3, nav});
+    } else {
+        for (int i = B_HOME; i <= B_FILE; i++) button(i, (Rect){a.x + a.w - px(4) - finger * (5 - i + B_HOME), a.y + px(4), finger, finger});
+    }
+    ui.path_rect = (Rect){0, 0, 0, 0};
+    if (ui.home && !ui.locked && (!low || ui.focus == FOCUS_PATH)) {
+        ui.path_rect = (Rect){x, y, wide - finger - gap, finger};
+        button(B_ANALYSE, (Rect){x + wide - finger, y, finger, finger});
+        y += finger + gap;
+    }
+    ui.hero = (Rect){x, y, wide, 0};
+    if (!low) {
+        int room = wide - px(66), head = line_count(FACE_BOLD, px(17), room, ui.header), body = line_count(FACE_REGULAR, px(13), room, ui.summary);
+        head = head > 2 ? 2 : head < 1 ? 1 : head;
+        body = body > 4 ? 4 : body;
+        ui.hero.h = px(12) + head * (text_height(px(17)) + px(2)) + px(4) + body * (text_height(px(13)) + px(2)) + px(14);
+        if (ui.hero.h < px(60)) ui.hero.h = px(60);
+        y += ui.hero.h + gap;
+    }
+    for (int i = 0; i < TILES; i++) ui.tiles[i] = (Rect){0, 0, 0, 0};
+    if (ui.tiles_known && !low && ui.view_count + ui.tile_counts[0] > 0) {
+        int tile = (wide - px(6) * (TILES - 1)) / TILES;
+        for (int i = 0; i < TILES; i++) ui.tiles[i] = (Rect){x + i * (tile + px(6)), y, tile, px(66)};
+        y += px(66) + gap;
+    }
+    ui.filter_rect = (Rect){0, 0, 0, 0};
+    if (ui.filter.text[0] || ui.focus == FOCUS_FILTER || row_total() > 8) {
+        int count = px(66), group = 0;
+        if (!place_rows() && ui.has_report && ui.cause_count) {
+            group = finger + gap;
+            button(B_GROUP, (Rect){x + wide - finger, y, finger, finger});
+        }
+        ui.filter_rect = (Rect){x, y, wide - count - group, finger};
+        y += finger + gap;
+    }
+    /* the buttons, in as many rows as they need */
+    int at = x, row = 0, order[BUTTONS], count = 0;
+    for (int turn = 1; turn >= 0; turn--)
+        for (int b = B_PREVIEW; b < BUTTONS; b++)
+            if (has_button(b) && is_primary(b) == turn) order[count++] = b;
+    ui.compact = 0;
+    for (int i = 0; i < count; i++) {
+        int w = button_width(order[i]);
+        if (w > wide) w = wide;
+        if (at > x && at + w > x + wide) at = x, row++;
+        button(order[i], (Rect){at, row * (finger + gap), w, finger});
+        at += w + gap;
+    }
+    int bar = count ? (row + 1) * (finger + gap) : 0;
+    for (int i = 0; i < count; i++) ui.buttons[order[i]].y += bottom - bar;
+    ui.bar = (Rect){x, bottom - bar, wide, bar};
+    bottom -= bar;
+    ui.detail_rect = (Rect){0, 0, 0, 0};
+    if (ui.detail && *ui.detail && !ui.home && (!low || ui.focus == FOCUS_LIST)) {
+        int lines = line_count(FACE_REGULAR, px(13), wide - px(28), ui.detail), most = (bottom - y) / 2;
+        int high = lines * (text_height(px(13)) + px(2)) + px(18);
+        if (high > most) high = most;
+        ui.detail_rect = (Rect){x, bottom - gap - high, wide, high};
+        bottom -= high + gap;
+    }
+    ui.list = (Rect){x, y, wide, bottom - gap - y};
+    if (ui.list.h < 0) ui.list.h = 0;
+    ui.rows = (Rect){x + 1, y + px(4), wide - 2, ui.list.h - px(8)};
+    if (ui.rows.h < 0) ui.rows.h = 0;
+}
+
 static void layout(void) {
     memset(ui.shown, 0, sizeof(ui.shown));
-    int rail = px(212), m = px(16), gap = px(12), nav = px(38);
+    if (!ui.area_known) ui.area = (Rect){0, 0, ui.w, ui.h};
+    ui.narrow = ui.area.w < px(700) || ui.area.h < px(560);
+    if (ui.narrow) {
+        layout_narrow();
+        return;
+    }
+    Rect a = ui.area;
+    int rail = px(212), m = px(16), gap = px(12), nav = tall_of(38);
     for (int i = B_HOME; i <= B_FILE; i++) {
-        ui.buttons[i] = (Rect){px(10), px(92) + (i - B_HOME) * (nav + px(4)), rail - px(20), nav};
+        ui.buttons[i] = (Rect){a.x + px(10), a.y + px(92) + (i - B_HOME) * (nav + px(4)), rail - px(20), nav};
         ui.shown[i] = 1;
     }
     for (int i = B_LANGUAGE; i <= B_THEME; i++) {
-        ui.buttons[i] = (Rect){px(10), ui.h - m - nav * 2 - px(4) + (i - B_LANGUAGE) * (nav + px(4)), rail - px(20), nav};
+        ui.buttons[i] = (Rect){a.x + px(10), a.y + a.h - m - nav * 2 - px(4) + (i - B_LANGUAGE) * (nav + px(4)), rail - px(20), nav};
         ui.shown[i] = 1;
     }
-    int x = rail + m, wide = ui.w - x - m, y = m;
+    int x = a.x + rail + m, wide = a.x + a.w - x - m, y = a.y + m;
     int analyse = button_width(B_ANALYSE);
-    ui.path_rect = (Rect){x, y, wide - analyse - px(8), px(40)};
-    ui.buttons[B_ANALYSE] = (Rect){x + wide - analyse, y, analyse, px(40)};
+    ui.path_rect = (Rect){x, y, wide - analyse - px(8), tall_of(40)};
+    ui.buttons[B_ANALYSE] = (Rect){x + wide - analyse, y, analyse, tall_of(40)};
     ui.shown[B_ANALYSE] = 1;
-    y += px(40) + gap;
+    y += tall_of(40) + gap;
     ui.hero = (Rect){x, y, wide, px(104)};
     y += px(104) + gap;
     if (!ui.browsing) {
@@ -1327,12 +1477,12 @@ static void layout(void) {
     int count = px(60), group = 0;
     if (!place_rows() && ui.has_report && ui.cause_count) {
         group = button_width(B_GROUP) + px(8);
-        ui.buttons[B_GROUP] = (Rect){x + wide - count - group + px(8), y, group - px(8), px(34)};
+        ui.buttons[B_GROUP] = (Rect){x + wide - count - group + px(8), y, group - px(8), tall_of(34)};
         ui.shown[B_GROUP] = 1;
     }
-    ui.filter_rect = (Rect){x, y, wide - count - group, px(34)};
-    y += px(34) + px(8);
-    int bar = px(38), detail = px(104), list = ui.h - y - gap - detail - gap - bar - m;
+    ui.filter_rect = (Rect){x, y, wide - count - group, tall_of(34)};
+    y += tall_of(34) + px(8);
+    int bar = tall_of(38), detail = px(104), list = a.y + a.h - y - gap - detail - gap - bar - m;
     if (list < px(90)) list = px(90);
     ui.list = (Rect){x, y, wide, list};
     ui.rows = (Rect){x + 1, y + px(28), wide - 2, list - px(32)};
@@ -1377,18 +1527,18 @@ static void line_middle(Canvas *c, Face face, int size, uint32_t color, Rect r, 
 }
 
 /* Text in a box, its lines broken at spaces, from line `from`. Returns how many it has. */
-static long lines_in(Canvas *c, int size, uint32_t color, Rect r, const char *text, long from) {
+static long lines_of(Canvas *c, Face face, int size, uint32_t color, Rect r, const char *text, long from) {
     long line = 0;
     int tall = text_height(size) + px(2);
     if (!text) return 0;
     for (const char *p = text; *p;) {
         size_t whole = strcspn(p, "\n"), n = whole;
-        if (text_width(FACE_REGULAR, size, p, n) > r.w) {
+        if (text_width(face, size, p, n) > r.w) {
             /* the most words that fit; or letters, if one word does not */
             size_t low = 1, high = whole;
             while (low < high) {
                 size_t mid = (low + high + 1) / 2;
-                if (text_width(FACE_REGULAR, size, p, mid) <= r.w) low = mid;
+                if (text_width(face, size, p, mid) <= r.w) low = mid;
                 else high = mid - 1;
             }
             n = low;
@@ -1398,13 +1548,15 @@ static long lines_in(Canvas *c, int size, uint32_t color, Rect r, const char *te
             if (space > 0) n = space;
         }
         long at = line - from;
-        if (at >= 0 && (int)(at + 1) * tall <= r.h + px(2)) text_draw(c, FACE_REGULAR, size, r.x, r.y + (int)at * tall, r.w + px(4), color, p, n);
+        if (c && at >= 0 && (int)(at + 1) * tall <= r.h + px(2)) text_draw(c, face, size, r.x, r.y + (int)at * tall, r.w + px(4), color, p, n);
         line++;
         p += n;
         if (*p == ' ' || *p == '\n') p++;
     }
     return line;
 }
+
+static long lines_in(Canvas *c, int size, uint32_t color, Rect r, const char *text, long from) { return lines_of(c, FACE_REGULAR, size, color, r, text, from); }
 
 static uint32_t verdict_tone(void) {
     return ui.verdict == VERDICT_GOOD ? ui.c.good : ui.verdict == VERDICT_BAD ? ui.c.bad : ui.verdict == VERDICT_NOTHING ? ui.c.warn : ui.c.accent;
@@ -1413,6 +1565,7 @@ static uint32_t verdict_tone(void) {
 static void draw_button(Canvas *c, int b) {
     Rect r = ui.buttons[b];
     int nav = b <= B_THEME, hot = ui.hot == b && !ui.asking;
+    if (nav && b == B_HOME && ui.narrow) fill_rect(c, (Rect){ui.area.x, r.y, r.w >= px(60) ? ui.area.w : 0, 1}, ui.c.line);
     int off = !ui.ready || (b == B_ANALYSE && (ui.busy || !ui.path_box.text[0])) || (nav && b != B_THEME && ui.busy);
     uint32_t ink = off ? between(nav ? ui.c.rail : ui.c.back, ui.c.dim, 0.55f) : ui.c.text, icon = off ? ink : ui.c.accent;
     if (!nav && is_primary(b) && b >= B_PREVIEW) {
@@ -1425,12 +1578,20 @@ static void draw_button(Canvas *c, int b) {
             uint32_t tint = between(ui.c.rail, ui.c.accent, 0.13f);
             fill_round(c, r, px(8), tint, tint, 255);
         }
-        if (here) fill_round(c, (Rect){r.x, r.y + r.h / 4, px(3), r.h / 2}, px(1), ui.c.accent, ui.c.accent, 255);
+        if (here && !ui.narrow) fill_round(c, (Rect){r.x, r.y + r.h / 4, px(3), r.h / 2}, px(1), ui.c.accent, ui.c.accent, 255);
         if (!hot && !off) icon = ui.c.dim;
     } else {
         card(c, r, px(9), off ? ui.c.back : hot ? between(ui.c.card, ui.c.accent, 0.12f) : ui.c.card, hot && !off ? ui.c.accent : ui.c.line);
     }
     int size = px(16);
+    if (ui.narrow && b <= B_FILE && r.w >= px(60)) { /* at the bottom, as phones have them */
+        static const char *const labels[] = {"Home", "Folder", "File"};
+        int wide = px(20);
+        icon_draw(c, button_icon(b), r.x + (r.w - wide) / 2, r.y + px(9), wide, icon);
+        line_middle(c, FACE_REGULAR, px(12), ink, (Rect){r.x + px(4), r.y + px(32), r.w - px(8), px(18)}, T(labels[b]));
+        return;
+    }
+    if (ui.system.touch) size = px(18);
     if (r.w < px(60)) {
         icon_draw(c, button_icon(b), r.x + (r.w - size) / 2, r.y + (r.h - size) / 2, size, icon);
         return;
@@ -1469,22 +1630,35 @@ static void draw_edit(Canvas *c, Rect r, const Edit *e, Icon icon, const char *h
     }
 }
 
+/* A row of a phone's list: what it says, and under it what it is. */
+static void draw_row_narrow(Canvas *c, Rect r, size_t row, uint32_t tone, const char *label) {
+    int small = px(12), tag = text_width(FACE_REGULAR, small, label, strlen(label)) + px(14), x = r.x + px(12), wide = r.w - px(16);
+    if (tag > wide / 2) tag = wide / 2;
+    line_in(c, FACE_REGULAR, px(15), ui.c.text, (Rect){x, r.y + px(6), wide, px(24)}, row_text(row));
+    Rect t = {x, r.y + px(32), tag, px(19)};
+    fill_round(c, t, px(5), tone, tone, 38);
+    line_middle(c, FACE_REGULAR, small, tone, (Rect){t.x + px(5), t.y, t.w - px(10), t.h}, label);
+    if (place_rows()) line_in(c, FACE_REGULAR, small, ui.c.dim, (Rect){x + tag + px(8), t.y, wide - tag - px(8), t.h}, ui.places[row].path);
+    fill_rect(c, (Rect){x, r.y + r.h - 1, wide, 1}, between(ui.c.card, ui.c.line, 0.6f));
+}
+
 static void draw_list(Canvas *c) {
+    if (ui.rows.h <= 0) return;
     card(c, ui.list, px(10), ui.c.card, ui.focus == FOCUS_LIST && !ui.home ? between(ui.c.line, ui.c.accent, 0.35f) : ui.c.line);
     int small = px(12), size = px(14), x = ui.list.x + px(12);
     int kind = px(ui.home ? 200 : ui.browsing ? 110 : 178), wide = ui.rows.w - px(14) - kind;
     int name = ui.home ? wide * 2 / 5 : ui.inspecting && ui.converted != 3 && wide > px(560) ? px(430) : ui.inspecting && ui.converted != 3 ? wide * 3 / 4 : wide;
-    Rect head = {x, ui.list.y + px(4), kind, px(24)};
-    line_in(c, FACE_REGULAR, small, ui.c.dim, head, T("Type"));
+    Rect head = {x, ui.list.y + px(4), kind, ui.narrow ? 0 : px(24)};
+    if (!ui.narrow) line_in(c, FACE_REGULAR, small, ui.c.dim, head, T("Type"));
     head.x += kind;
-    line_in(c, FACE_REGULAR, small, ui.c.dim, (Rect){head.x, head.y, name, head.h}, place_rows() ? T("Name") : T("Finding"));
-    if (name < wide) line_in(c, FACE_REGULAR, small, ui.c.dim, (Rect){head.x + name, head.y, wide - name, head.h}, ui.inspecting ? T("Amount") : T("Folder"));
+    if (!ui.narrow) line_in(c, FACE_REGULAR, small, ui.c.dim, (Rect){head.x, head.y, name, head.h}, place_rows() ? T("Name") : T("Finding"));
+    if (name < wide && !ui.narrow) line_in(c, FACE_REGULAR, small, ui.c.dim, (Rect){head.x + name, head.y, wide - name, head.h}, ui.inspecting ? T("Amount") : T("Folder"));
     clamp_top();
     Rect before = c->clip;
     c->clip = ui.rows;
-    for (long i = ui.top; i < (long)ui.view_count && i < ui.top + rows_shown() + 1; i++) {
+    for (long i = ui.top; i < (long)ui.view_count && i < ui.top + rows_shown() + 2; i++) {
         size_t row = ui.view[i];
-        Rect r = {ui.rows.x, ui.rows.y + (int)(i - ui.top) * row_height(), ui.rows.w - px(14), row_height()};
+        Rect r = {ui.rows.x, ui.rows.y + (int)(i - ui.top) * row_height() - ui.slide, ui.rows.w - px(14), row_height()};
         if (i == ui.chosen) {
             uint32_t tint = between(ui.c.card, ui.c.accent, 0.17f);
             fill_round(c, (Rect){r.x + px(4), r.y + 1, r.w - px(4), r.h - 2}, px(6), tint, tint, 255);
@@ -1494,6 +1668,10 @@ static void draw_list(Canvas *c) {
         uint32_t tone = ui.browsing ? ui.c.accent : tile ? tile_tone(tile) : strcmp(row_kind(row), "Recent") == 0 ? ui.c.accent : ui.c.warn;
         if (!place_rows() && strcmp(row_kind(row), "Change") == 0) tone = ui.c.accent;
         const char *label = T(row_kind(row));
+        if (ui.narrow) {
+            draw_row_narrow(c, r, row, tone, label);
+            continue;
+        }
         int tag = text_width(FACE_REGULAR, small, label, strlen(label)) + px(16);
         if (tag > kind - px(10)) tag = kind - px(10);
         Rect t = {x, r.y + (r.h - px(20)) / 2, tag, px(20)};
@@ -1511,24 +1689,32 @@ static void draw_list(Canvas *c) {
         Rect track = {ui.rows.x + ui.rows.w - px(9), ui.rows.y, px(5), ui.rows.h};
         int tall = (int)((long)track.h * rows_shown() / (long)ui.view_count);
         if (tall < px(24)) tall = px(24);
-        int at = (int)((long)(track.h - tall) * ui.top / ((long)ui.view_count - rows_shown()));
+        long all = (long)ui.view_count * row_height() - ui.rows.h;
+        int at = all > 0 ? (int)((long)(track.h - tall) * (ui.top * row_height() + ui.slide) / all) : 0;
+        if (at > track.h - tall) at = track.h - tall;
         fill_round(c, (Rect){track.x, track.y + at, track.w, tall}, px(2), ui.c.dim, ui.c.dim, 150);
     }
 }
 
 static void draw_question(Canvas *c) {
     fill_round(c, (Rect){0, 0, ui.w, ui.h}, 0, ui.c.back, ui.c.back, 190);
-    int wide = px(560), m = px(24), size = px(14), tall = text_height(size) + px(2);
-    if (wide > ui.w - m * 2) wide = ui.w - m * 2;
+    Rect a = ui.area;
+    int step = tall_of(36), wide = px(560), m = px(ui.narrow ? 18 : 24), size = px(ui.narrow ? 15 : 14), tall = text_height(size) + px(2);
+    if (wide > a.w - m * 2) wide = a.w - m * 2;
     Rect inner = {0, 0, wide - m * 2, 1 << 20};
     Rect nowhere = c->clip;
     c->clip = (Rect){0, 0, 0, 0};
     int body = ui.body ? (int)lines_in(c, size, 0, inner, ui.body, 0) * tall + px(10) : 0;
     int head = (int)lines_in(c, size, 0, inner, ui.question, 0) * tall;
     c->clip = nowhere;
-    int most = (ui.h - px(160)) / px(36), items = ui.item_count < most ? ui.item_count : most;
-    int high = m + head + px(10) + body + items * px(36) + (items ? px(10) : 0) + px(38) + m;
-    Rect r = {(ui.w - wide) / 2, (ui.h - high) / 2, wide, high};
+    int most = (a.h - px(160)) / step, items = ui.item_count < most ? ui.item_count : most > 1 ? most : 1;
+    int high = m + head + px(10) + body + items * step + (items ? px(10) : 0) + tall_of(38) + m;
+    if (high > a.h && body) { /* the buttons have to be there, whatever it says */
+        body -= high - a.h;
+        if (body < tall) body = tall;
+        high = m + head + px(10) + body + items * step + (items ? px(10) : 0) + tall_of(38) + m;
+    }
+    Rect r = {a.x + (a.w - wide) / 2, a.y + (a.h - high) / 2, wide, high};
     ui.ask_card = r;
     card(c, r, px(14), ui.c.card, ui.c.accent);
     int y = r.y + m;
@@ -1542,48 +1728,28 @@ static void draw_question(Canvas *c) {
     for (int i = 0; i < ui.item_count; i++) {
         ui.item_rects[i] = (Rect){0, 0, 0, 0};
         if (i < first || i >= first + items) continue;
-        Rect row = {r.x + m, y, inner.w, px(34)};
+        Rect row = {r.x + m, y, inner.w, step - px(2)};
         ui.item_rects[i] = row;
         if (i == ui.item) card(c, row, px(8), between(ui.c.card, ui.c.accent, 0.17f), ui.c.accent);
         line_in(c, FACE_REGULAR, size, ui.c.text, (Rect){row.x + px(12), row.y, row.w - px(24), row.h}, ui.items[i]);
-        y += px(36);
+        y += step;
     }
     if (items) y += px(10);
     const char *yes = ui.asking == ASK_TOLD ? T("OK") : ui.item_count ? T("Choose") : T("Yes"), *no = ui.item_count ? T("Cancel") : T("No");
     int yes_w = text_width(FACE_REGULAR, size, yes, strlen(yes)) + px(40), no_w = text_width(FACE_REGULAR, size, no, strlen(no)) + px(40);
-    ui.yes = (Rect){r.x + wide - m - yes_w, y, yes_w, px(38)};
+    ui.yes = (Rect){r.x + wide - m - yes_w, y, yes_w, tall_of(38)};
     fill_round(c, ui.yes, px(9), ui.c.primary_a, ui.c.primary_b, 255);
     line_middle(c, FACE_REGULAR, size, ui.c.on_primary, ui.yes, yes);
     ui.no = (Rect){0, 0, 0, 0};
     if (ui.asking != ASK_TOLD) {
-        ui.no = (Rect){ui.yes.x - px(8) - no_w, y, no_w, px(38)};
+        ui.no = (Rect){ui.yes.x - px(8) - no_w, y, no_w, tall_of(38)};
         card(c, ui.no, px(9), ui.c.card, ui.c.line);
         line_middle(c, FACE_REGULAR, size, ui.c.text, ui.no, no);
     }
 }
 
-void ui_draw(uint32_t *pixels, int w, int h) {
-    ui.w = w;
-    ui.h = h;
-    layout();
-    Canvas canvas = {pixels, w, h, {0, 0, w, h}}, *c = &canvas;
-    int rail = px(212);
-    fill_rect(c, (Rect){0, 0, w, h}, ui.c.back);
-    for (int y = px(11); y < h; y += px(22))
-        for (int x = rail + px(11); x < w; x += px(22)) fill_rect(c, (Rect){x, y, 1, 1}, between(ui.c.back, ui.c.line, 0.6f));
-    fill_rect(c, (Rect){0, 0, rail - 1, h}, ui.c.rail);
-    fill_rect(c, (Rect){rail - 1, 0, 1, h}, ui.c.line);
-    fill_round(c, (Rect){rail, 0, w - rail, px(2)}, 0, ui.c.accent, ui.c.accent2, 255);
-
-    /* the name, with its box */
-    Rect mark = {px(14), px(18), px(46), px(46)};
-    for (int i = 4; i >= 1; i--) fill_round(c, (Rect){mark.x - i * 2, mark.y - i * 2, mark.w + i * 4, mark.h + i * 4}, px(11) + i * 2, ui.c.accent, ui.c.accent, 9);
-    if (sizeof(logo) == 96 * 96 * 4) picture_round(c, mark, px(11), logo, 96);
-    line_in(c, FACE_BOLD, px(19), ui.c.text, (Rect){px(70), px(18), rail - px(76), px(24)}, "KEBITX");
-    lines_in(c, px(11), ui.c.dim, (Rect){px(70), px(44), rail - px(78), px(34)}, T("Semantic engine for Minecraft packs"), 0);
-
-    draw_edit(c, ui.path_rect, &ui.path_box, ICON_FOLDER, T("Type or paste the path of a pack, a world, a mod or a mods folder"), ui.focus == FOCUS_PATH, 1);
-
+/* What is open, or what is going on, with its verdict. */
+static void draw_hero(Canvas *c) {
     uint32_t tone = verdict_tone();
     card(c, ui.hero, px(12), ui.c.card, ui.c.line);
     fill_round(c, (Rect){ui.hero.x, ui.hero.y + px(12), px(4), ui.hero.h - px(24)}, px(2), tone, tone, 255);
@@ -1592,8 +1758,18 @@ void ui_draw(uint32_t *pixels, int w, int h) {
     fill_round(c, badge, badge.w / 2, tone, tone, 40);
     Icon sign = ui.browsing ? ICON_FOLDER : ui.verdict == VERDICT_GOOD ? ICON_CHECK : ui.verdict == VERDICT_NONE ? ICON_SEARCH : ICON_ALERT;
     icon_draw(c, sign, badge.x + px(7), badge.y + px(7), px(18), tone);
-    line_in(c, FACE_BOLD, px(21), ui.verdict == VERDICT_NONE ? ui.c.text : tone, (Rect){ui.hero.x + px(54), ui.hero.y + px(10), ui.hero.w - px(70), px(34)}, ui.header);
-    lines_in(c, px(13), ui.c.dim, (Rect){ui.hero.x + px(54), ui.hero.y + px(50), ui.hero.w - px(70), px(44)}, ui.summary, 0);
+    uint32_t ink = ui.verdict == VERDICT_NONE ? ui.c.text : tone;
+    Rect in = {ui.hero.x + px(54), ui.hero.y + px(10), ui.hero.w - px(66), ui.hero.h - px(20)};
+    if (ui.narrow) {
+        int tall = text_height(px(17)) + px(2), head = line_count(FACE_BOLD, px(17), in.w, ui.header);
+        in.y += px(2);
+        lines_of(c, FACE_BOLD, px(17), ink, (Rect){in.x, in.y, in.w, tall * 2}, ui.header, 0);
+        in.y += (head > 2 ? 2 : head < 1 ? 1 : head) * tall + px(4);
+        lines_in(c, px(13), ui.c.dim, (Rect){in.x, in.y, in.w, ui.hero.y + ui.hero.h - px(8) - in.y}, ui.summary, 0);
+    } else {
+        line_in(c, FACE_BOLD, px(21), ink, (Rect){in.x, in.y, in.w, px(34)}, ui.header);
+        lines_in(c, px(13), ui.c.dim, (Rect){in.x, ui.hero.y + px(50), in.w, px(44)}, ui.summary, 0);
+    }
     if (ui.busy) {
         Rect track = {ui.hero.x + px(12), ui.hero.y + ui.hero.h - px(6), ui.hero.w - px(24), px(3)};
         fill_round(c, track, px(1), ui.c.line, ui.c.line, 255);
@@ -1608,30 +1784,80 @@ void ui_draw(uint32_t *pixels, int w, int h) {
         fill_round(c, done, px(1), ui.c.accent, ui.c.accent2, 255);
     }
 
+}
+
+void ui_draw(uint32_t *pixels, int w, int h) {
+    ui.w = w;
+    ui.h = h;
+    layout();
+    Canvas canvas = {pixels, w, h, {0, 0, w, h}}, *c = &canvas;
+    int rail = px(212);
+    fill_rect(c, (Rect){0, 0, w, h}, ui.c.back);
+    int left = ui.area.x + rail;
+    uint32_t dot = between(ui.c.back, ui.c.line, 0.6f);
+    if (ui.narrow) left = 0;
+    for (int y = px(11); y < h; y += px(22))
+        for (int x = left + px(11); x < w; x += px(22)) fill_rect(c, (Rect){x, y, 1, 1}, dot);
+    if (ui.narrow) {
+        int foot = ui.area.y + ui.area.h - px(56);
+        fill_rect(c, (Rect){0, 0, w, ui.area.y + px(52)}, ui.c.rail);
+        fill_round(c, (Rect){0, ui.area.y + px(52), w, px(2)}, 0, ui.c.accent, ui.c.accent2, 255);
+        if (ui.buttons[B_HOME].y == foot) fill_rect(c, (Rect){0, foot, w, h - foot}, ui.c.rail);
+    } else {
+        fill_rect(c, (Rect){0, 0, left - 1, h}, ui.c.rail);
+        fill_rect(c, (Rect){left - 1, 0, 1, h}, ui.c.line);
+        fill_round(c, (Rect){left, ui.area.y, w - left, px(2)}, 0, ui.c.accent, ui.c.accent2, 255);
+    }
+
+    /* the name, with its box */
+    Rect mark = {ui.area.x + px(14), ui.area.y + px(18), px(46), px(46)};
+    if (ui.narrow) mark = (Rect){ui.area.x + px(12), ui.area.y + px(9), px(34), px(34)};
+    for (int i = 4; i >= 1; i--) fill_round(c, (Rect){mark.x - i * 2, mark.y - i * 2, mark.w + i * 4, mark.h + i * 4}, px(11) + i * 2, ui.c.accent, ui.c.accent, 9);
+    if (sizeof(logo) == 96 * 96 * 4) picture_round(c, mark, px(11), logo, 96);
+    if (ui.narrow) {
+        int x = mark.x + mark.w + px(10), low = ui.hero.h == 0;
+        /* with no room for the rest, what is open is said here */
+        line_in(c, FACE_BOLD, px(low ? 15 : 19), low ? verdict_tone() : ui.c.text, (Rect){x, mark.y, ui.buttons[low ? B_HOME : B_LANGUAGE].x - x - px(6), mark.h}, low ? ui.header : "KEBITX");
+    } else {
+        line_in(c, FACE_BOLD, px(19), ui.c.text, (Rect){mark.x + px(56), mark.y, rail - px(76), px(24)}, "KEBITX");
+        lines_in(c, px(11), ui.c.dim, (Rect){mark.x + px(56), mark.y + px(26), rail - px(78), px(34)}, T("Semantic engine for Minecraft packs"), 0);
+    }
+
+    if (ui.path_rect.h) draw_edit(c, ui.path_rect, &ui.path_box, ICON_FOLDER, T("Type or paste the path of a pack, a world, a mod or a mods folder"), ui.focus == FOCUS_PATH, 1);
+
+    if (ui.hero.h) draw_hero(c);
     for (int i = 0; i < TILES && !ui.browsing; i++) {
         Rect r = ui.tiles[i];
+        if (!r.h) continue;
         uint32_t ink = tile_tone(i);
         int active = ui.tile == i;
         card(c, r, px(10), ui.c.card, active ? ink : ui.c.line);
         if (active) fill_round(c, (Rect){r.x + px(12), r.y + r.h - px(4), r.w - px(24), px(2)}, px(1), ink, ink, 255);
         char number[32] = "\xE2\x80\x93";
         if (ui.tiles_known) snprintf(number, sizeof(number), "%zu", ui.tile_counts[i]);
+        if (ui.narrow) {
+            line_in(c, FACE_BOLD, px(18), ink, (Rect){r.x + px(8), r.y + px(2), r.w - px(10), px(26)}, number);
+            lines_in(c, px(11), ui.c.dim, (Rect){r.x + px(8), r.y + px(27), r.w - px(10), px(36)}, tile_label(i), 0);
+            continue;
+        }
         line_in(c, FACE_BOLD, px(22), ui.tiles_known ? ink : ui.c.dim, (Rect){r.x + px(14), r.y + px(6), r.w - px(20), px(34)}, number);
         line_in(c, FACE_REGULAR, px(12), ui.c.dim, (Rect){r.x + px(14), r.y + px(41), r.w - px(20), px(20)}, tile_label(i));
     }
 
-    draw_edit(c, ui.filter_rect, &ui.filter, ICON_SEARCH, T("Filter the list: a name, a file, a kind of problem (Ctrl+F)"), ui.focus == FOCUS_FILTER, 1);
+    if (ui.filter_rect.h)
+        draw_edit(c, ui.filter_rect, &ui.filter, ICON_SEARCH, ui.narrow ? T("Filter the list") : T("Filter the list: a name, a file, a kind of problem (Ctrl+F)"), ui.focus == FOCUS_FILTER, 1);
     char count[64] = "";
     size_t total = row_total();
     if (total && ui.view_count != total) snprintf(count, sizeof(count), "%zu / %zu", ui.view_count, total);
     else if (total) snprintf(count, sizeof(count), "%zu", total);
     int count_w = text_width(FACE_REGULAR, px(12), count, strlen(count));
-    line_in(c, FACE_REGULAR, px(12), ui.c.dim, (Rect){ui.hero.x + ui.hero.w - count_w, ui.filter_rect.y, count_w + 1, ui.filter_rect.h}, count);
+    if (ui.filter_rect.h && !(ui.narrow && ui.shown[B_GROUP]))
+        line_in(c, FACE_REGULAR, px(12), ui.c.dim, (Rect){ui.hero.x + ui.hero.w - count_w, ui.filter_rect.y, count_w + 1, ui.filter_rect.h}, count);
 
     draw_list(c);
-    card(c, ui.detail_rect, px(10), ui.c.card, ui.c.line);
+    if (ui.detail_rect.h) card(c, ui.detail_rect, px(10), ui.c.card, ui.c.line);
     Rect in = {ui.detail_rect.x + px(14), ui.detail_rect.y + px(9), ui.detail_rect.w - px(28), ui.detail_rect.h - px(16)};
-    ui.detail_lines = lines_in(c, px(13), ui.c.text, in, ui.detail, ui.detail_top);
+    ui.detail_lines = ui.detail_rect.h ? lines_in(c, px(13), ui.c.text, in, ui.detail, ui.detail_top) : 0;
     for (int b = 0; b < BUTTONS; b++)
         if (ui.shown[b]) draw_button(c, b);
     if (ui.asking) draw_question(c);
@@ -1676,8 +1902,10 @@ void ui_mouse_down(int x, int y, uint32_t time) {
         Edit *e = inside(ui.path_rect, x, y) ? &ui.path_box : &ui.filter;
         ui.focus = e == &ui.path_box ? FOCUS_PATH : FOCUS_FILTER;
         e->caret = strlen(e->text);
+        keyboard(1);
         return;
     }
+    keyboard(0);
     for (int i = 0; i < TILES; i++) {
         if (ui.browsing || !ui.tiles_known || !inside(ui.tiles[i], x, y)) continue;
         ui.tile = ui.tile == i ? 0 : i;
@@ -1687,14 +1915,15 @@ void ui_mouse_down(int x, int y, uint32_t time) {
     if (!inside(ui.list, x, y)) return;
     ui.focus = FOCUS_LIST;
     if (!inside(ui.rows, x, y)) return;
-    if (x > ui.rows.x + ui.rows.w - px(14) && (long)ui.view_count > rows_shown()) {
+    if (!ui.system.touch && x > ui.rows.x + ui.rows.w - px(14) && (long)ui.view_count > rows_shown()) {
         ui.top = (long)(y - ui.rows.y) * (long)ui.view_count / ui.rows.h - rows_shown() / 2;
+        ui.slide = 0;
         clamp_top();
         return;
     }
-    long row = ui.top + (y - ui.rows.y) / row_height();
+    long row = ui.top + (y - ui.rows.y + ui.slide) / row_height();
     if (row >= (long)ui.view_count) return;
-    int twice = row == ui.last_row && time - ui.last_click < 450;
+    int twice = ui.system.touch || (row == ui.last_row && time - ui.last_click < 450);
     ui.last_row = row;
     ui.last_click = time;
     choose_row(row);
@@ -1708,13 +1937,118 @@ void ui_wheel(int x, int y, int steps) {
     if (ui.asking) return;
     if (inside(ui.detail_rect, x, y)) {
         ui.detail_top += steps;
-        long most = ui.detail_lines - 4;
+        long most = ui.detail_lines - ui.detail_rect.h / (text_height(px(13)) + px(2)) + 1;
         if (ui.detail_top > most) ui.detail_top = most;
         if (ui.detail_top < 0) ui.detail_top = 0;
     } else {
         ui.top += steps * 3;
+        ui.slide = 0;
         clamp_top();
     }
+    ui.dirty = 1;
+}
+
+/* Moves what is under the finger by pixels: the list, or the text below it. */
+static void scroll_by(float pixels) {
+    int tall = ui.finger.detail ? text_height(px(13)) + px(2) : 1;
+    ui.finger.rest += pixels;
+    int whole = (int)(ui.finger.rest / (float)tall);
+    if (!whole) return;
+    ui.finger.rest -= (float)(whole * tall);
+    if (ui.finger.detail) {
+        ui_wheel(ui.detail_rect.x, ui.detail_rect.y, whole);
+    } else {
+        long at = ui.top * row_height() + ui.slide + whole, most = (long)ui.view_count * row_height() - ui.rows.h;
+        if (at >= most) at = most, ui.finger.speed = 0;
+        if (at <= 0) at = 0, ui.finger.speed = 0;
+        ui.top = at / row_height();
+        ui.slide = (int)(at % row_height());
+        ui.dirty = 1;
+    }
+}
+
+void ui_finger(int x, int y, uint32_t time, FingerStep step) {
+    if (step == FINGER_DOWN) {
+        ui.finger.down = 1;
+        ui.finger.dragging = ui.finger.speed != 0; /* it stops what was moving, and is no tap */
+        ui.finger.speed = ui.finger.rest = 0;
+        ui.finger.x = ui.finger.from_x = x;
+        ui.finger.y = ui.finger.from_y = y;
+        ui.finger.time = time;
+        ui.finger.detail = inside(ui.detail_rect, x, y);
+        ui_mouse_move(x, y);
+        return;
+    }
+    if (!ui.finger.down) return;
+    if (step == FINGER_MOVE) {
+        int dx = x - ui.finger.from_x, dy = y - ui.finger.from_y, slack = px(9);
+        if (!ui.finger.dragging && (dx > slack || dx < -slack || dy > slack || dy < -slack)) {
+            ui.finger.dragging = 1;
+            ui.finger.y = y;
+            ui_mouse_move(-1, -1);
+        }
+        if (!ui.finger.dragging || ui.asking) return;
+        uint32_t passed = time - ui.finger.time;
+        float moved = (float)(ui.finger.y - y);
+        if (passed) ui.finger.speed = ui.finger.speed * 0.5f + moved / (float)passed * 0.5f;
+        ui.finger.y = y;
+        ui.finger.time = time;
+        float speed = ui.finger.speed;
+        scroll_by(moved);
+        ui.finger.speed = speed;
+        return;
+    }
+    ui.finger.down = 0;
+    ui_mouse_move(-1, -1);
+    /* held on a box: what was copied goes in it */
+    int held = step == FINGER_UP && !ui.finger.dragging && time - ui.finger.time > 500 && (inside(ui.path_rect, x, y) || inside(ui.filter_rect, x, y));
+    /* held still before it was lifted: it stays there */
+    if (step == FINGER_LOST || time - ui.finger.time > 80 || !ui.finger.dragging) ui.finger.speed = 0;
+    if (step == FINGER_UP && !ui.finger.dragging) ui_mouse_down(ui.finger.from_x, ui.finger.from_y, time);
+    if (held && !ui.asking) ui.system.paste();
+}
+
+int ui_moving(void) { return !ui.finger.down && ui.finger.speed != 0; }
+
+int ui_back(void) {
+    ui.dirty = 1;
+    if (ui.asking) {
+        answer(0);
+    } else if (ui.focus != FOCUS_LIST) {
+        ui.focus = FOCUS_LIST;
+        keyboard(0);
+    } else if (ui.browsing) {
+        char was[4096];
+        snprintf(was, sizeof(was), "%s", ui.folder);
+        browse_up();
+        if (strcmp(was, ui.folder) == 0 || (ui.system.home && strcmp(was, ui.system.home) == 0)) leave_browsing();
+    } else if (ui.busy) {
+        if (!can_stop(ui.running)) return 0;
+        press(B_CANCEL);
+    } else if (ui.path) {
+        go_home();
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+void ui_area(int x, int y, int w, int h) {
+    Rect a = {x, y, w, h};
+    if (ui.area_known && memcmp(&a, &ui.area, sizeof(a)) == 0) return;
+    ui.area = a;
+    ui.area_known = w > 0 && h > 0;
+    ui.dirty = 1;
+}
+
+void ui_scale(float scale) {
+    ui.scale = scale;
+    ui.slide = 0;
+    ui.dirty = 1;
+}
+
+void ui_awake(void) {
+    if (ui.ready && ui.home && !ui.busy && ui.system.access && ui.locked == ui.system.access(0)) go_home();
     ui.dirty = 1;
 }
 
@@ -1830,11 +2164,20 @@ void ui_key(int key, char letter, int control, int shift) {
 }
 
 void ui_tick(void) {
+    if (ui_moving()) {
+        float speed = ui.finger.speed;
+        scroll_by(speed * 16);
+        /* it wears off */
+        if (ui.finger.speed != 0) ui.finger.speed = speed * 0.95f;
+        if (ui.finger.speed < 0.02f && ui.finger.speed > -0.02f) ui.finger.speed = 0;
+        ui.dirty = 1;
+    }
     if (!ui.busy) return;
     ui.phase++;
     ui.dirty = 1;
 }
 
+const char *ui_header(void) { return ui.header ? ui.header : ""; }
 int ui_dirty(void) { return ui.dirty; }
 int ui_busy(void) { return ui.busy; }
 

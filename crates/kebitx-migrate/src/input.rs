@@ -50,7 +50,6 @@ pub fn open(path: &Path) -> Result<Input, String> {
     if !matches!(ext.as_str(), "jar" | "zip") {
         return Err(format!("{}: not a folder, .jar or .zip", path.display()));
     }
-    let zip = ZipArchive::open(path)?;
     let seed = kebitx_core::codec::crc32(path.to_string_lossy().as_bytes());
     let root =
         std::env::temp_dir().join(format!("kebitx-migrate-{seed:08x}-{}", std::process::id()));
@@ -59,6 +58,14 @@ pub fn open(path: &Path) -> Result<Input, String> {
         root: root.clone(),
         temp: true,
     };
+    extract(path, &root)?;
+    Ok(input)
+}
+
+/// Writes everything an archive holds under `root`. Nothing is written when a name
+/// in it would land outside, or when it is larger than a pack, a mod or a world for sharing is.
+pub fn extract(path: &Path, root: &Path) -> Result<(), String> {
+    let zip = ZipArchive::open(path)?;
     // 1. every name and the total size are checked before anything is
     //    written (`read` refuses an entry whose real size is not the one
     //    declared, so the declared sizes bound what is written)
@@ -98,7 +105,7 @@ pub fn open(path: &Path) -> Result<Input, String> {
     if let Some(e) = written.into_iter().find_map(Result::err) {
         return Err(e);
     }
-    Ok(input)
+    Ok(())
 }
 
 /// A mod's loader and name, from its metadata file.

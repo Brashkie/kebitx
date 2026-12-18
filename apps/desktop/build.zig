@@ -52,6 +52,18 @@ pub fn build(b: *std.Build) void {
         b.installArtifact(app);
         return;
     }
+    if (target.result.os.tag == .macos) {
+        // AppKit is opened by the app itself: no part of Apple's SDK is needed here
+        const app = b.addExecutable(.{
+            .name = "kebitx-app",
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        app.addCSourceFiles(.{ .files = &.{ "src/report.c", "src/draw.c", "src/ui.c", "src/mac.c" }, .flags = &flags });
+        b.installArtifact(app);
+        return;
+    }
     if (target.result.os.tag != .windows) return;
 
     const exe = b.addExecutable(.{
@@ -63,7 +75,16 @@ pub fn build(b: *std.Build) void {
     });
     exe.subsystem = .Windows;
     exe.addWin32ResourceFile(.{ .file = b.path("src/app.rc") });
-    exe.addCSourceFiles(.{ .files = &.{ "src/report.c", "src/win32.c" }, .flags = &flags });
+    // the engine built by Cargo as a static library goes inside, and the app is one file:
+    //   cargo rustc --release -p kebitx-ffi --crate-type staticlib
+    //   zig build -Dtarget=x86_64-windows-msvc -Dengine=../../target/release/kebitx_ffi.lib
+    if (b.option([]const u8, "engine", "The engine as a static library, to have it inside")) |engine| {
+        exe.addCSourceFiles(.{ .files = &.{ "src/report.c", "src/win32.c", "src/inside.c" }, .flags = &(flags ++ [_][]const u8{"-DENGINE_INSIDE", "-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_WARNINGS" }) });
+        exe.addObjectFile(.{ .cwd_relative = b.pathFromRoot(engine) });
+        for ([_][]const u8{ "ntdll", "userenv", "ws2_32", "dbghelp", "synchronization" }) |lib| exe.linkSystemLibrary(lib);
+    } else {
+        exe.addCSourceFiles(.{ .files = &.{ "src/report.c", "src/win32.c" }, .flags = &flags });
+    }
     for ([_][]const u8{ "user32", "gdi32", "comctl32", "comdlg32", "shell32", "shlwapi", "ole32", "advapi32", "dwmapi", "uxtheme" }) |lib| {
         exe.linkSystemLibrary(lib);
     }

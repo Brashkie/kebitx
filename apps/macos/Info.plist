@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>io.github.brashkie.kebitx</string>
+    <key>CFBundleName</key><string>Kebitx</string>
+    <key>CFBundleDisplayName</key><string>Kebitx</string>
+    <key>CFBundleExecutable</key><string>kebitx-app</string>
+    <key>CFBundleIconFile</key><string>kebitx</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+    <key>CFBundleVersion</key><string>@VERSION@</string>
+    <key>LSMinimumSystemVersion</key><string>11.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSSupportsAutomaticTermination</key><false/>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>Minecraft pack or world</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>mcpack</string>
+                <string>mcaddon</string>
+                <string>mcworld</string>
+                <string>mctemplate</string>
+                <string>jar</string>
+                <string>zip</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>

@@ -40,6 +40,9 @@
 #include <wchar.h>
 
 #include "report.h"
+#ifdef ENGINE_INSIDE
+#include "inside.h"
+#endif
 
 enum {
     /* the buttons, in the order of app.buttons */
@@ -162,6 +165,8 @@ static struct {
     int phase;            /* of the animation while busy */
 
     char *path;        /* what is open, as UTF-8 */
+    char *package;     /* what it can be packed into, if it can */
+    char *opened;      /* the file `path` is a copy of what it holds, if it is */
     char *fingerprint; /* of the preview on screen */
     char *backup;      /* of the last repair kept */
 
@@ -634,6 +639,10 @@ static const WCHAR *button_icon(int id) {
 /* Without room for every word, the secondary buttons are only their icon. */
 static int is_small(int id) { return app.compact && id >= ID_SHOW && id <= ID_PACKAGE; }
 
+/* What it can be packed into. A file that was opened and repaired goes back to one: that comes next. */
+static int repaired_file(void) { return app.has_report && app.current.kept && app.opened && app.package && app.backup; }
+static const char *package_kind(void) { return !app.has_report ? NULL : repaired_file() ? app.package : app.current.package; }
+
 /* Does this button do anything now? Those that do not are not there: what is left is what can be
  * done. */
 static int has_button(int id) {
@@ -645,7 +654,7 @@ static int has_button(int id) {
     case ID_UNDO: return app.backup != NULL;
     case ID_SHOW: return app.path != NULL || (app.home && ListView_GetNextItem(app.list, -1, LVNI_SELECTED) >= 0);
     case ID_COPY: return report && app.current.row_count > 0;
-    case ID_PACKAGE: return report && app.path && app.current.package;
+    case ID_PACKAGE: return report && app.path && package_kind();
     case ID_WORLD: return app.path && app.can_inspect && (!app.inspecting || app.converted);
     case ID_CONVERT: return app.path && app.can_convert;
     case ID_COMPARE: return app.path && app.can_compare;
@@ -986,6 +995,8 @@ static void forget_report(void) {
 
 /* Nothing is known yet of what is open. */
 static void forget_open(void) {
+    replace_text(&app.opened, NULL);
+    replace_text(&app.package, NULL);
     app.can_inspect = 0;
     app.can_convert = 0;
     app.can_compare = 0;
@@ -1061,9 +1072,15 @@ static void show_analysis(const char *json) {
         replace_text(&app.path, NULL);
         return;
     }
+    if (r->path && app.path && strcmp(r->path, app.path) != 0) {
+        /* a file of the game: from here on, what it holds */
+        replace_text(&app.opened, app.path);
+        replace_text(&app.path, r->path);
+    }
     app.can_inspect = r->inspect;
     app.can_convert = r->convert;
     app.can_compare = r->compare;
+    replace_text(&app.package, r->package);
     replace_text(&app.targets, r->targets);
     free(app.commands);
     app.commands = r->targets && r->details ? window_lines(r->details) : NULL;
@@ -1076,7 +1093,7 @@ static void show_analysis(const char *json) {
         for (int i = 0; i < TILES; i++) InvalidateRect(BUTTON(ID_TILE_0 + i), NULL, FALSE);
         SetWindowTextW(app.count, L"");
         if (!r->inspect && !r->targets) replace_text(&app.path, NULL);
-        else recent_add(app.path);
+        else recent_add(app.opened ? app.opened : app.path);
         return;
     }
     if (r->cancelled) {
@@ -1109,7 +1126,7 @@ static void show_analysis(const char *json) {
     }
     free(kind);
     set_verdict(r->broken == 0 ? VERDICT_GOOD : VERDICT_BAD);
-    recent_add(app.path);
+    recent_add(app.opened ? app.opened : app.path);
     set_text(app.summary, r->summary);
 }
 
@@ -1507,7 +1524,7 @@ static void analyse_typed(void) {
         WCHAR full[32768];
         DWORD got = GetFullPathNameW(start, 32768, full, NULL);
         char *utf8 = narrow(got && got < 32768 ? full : start);
-        int same = utf8 && app.path && strcmp(utf8, app.path) == 0;
+        int same = utf8 && app.path && (strcmp(utf8, app.path) == 0 || (app.opened && strcmp(utf8, app.opened) == 0));
         free(utf8);
         if (same) {
             SetWindowTextW(app.path_box, full);
@@ -1683,7 +1700,7 @@ static WCHAR *pick_path(int folder, const WCHAR *title, const WCHAR *accept) {
     IFileOpenDialog_SetTitle(dialog, title);
     IFileOpenDialog_SetOkButtonLabel(dialog, accept);
     if (!folder) {
-        COMDLG_FILTERSPEC types[] = {{T("Mods and packs (*.jar, *.zip)"), L"*.jar;*.zip"}, {T("All files"), L"*.*"}};
+        COMDLG_FILTERSPEC types[] = {{T("Mods and packs (*.jar, *.zip)"), L"*.jar;*.zip;*.mcpack;*.mcaddon;*.mcworld;*.mctemplate"}, {T("All files"), L"*.*"}};
         IFileOpenDialog_SetFileTypes(dialog, 2, types);
     }
     /* the game's folders in the side bar, and the first of them to start from,
@@ -1774,7 +1791,7 @@ static void package_to(const WCHAR *file) {
 
 /* One file for the game, after saying what is wrong with it, if anything is. */
 static void package_now(void) {
-    if (app.busy || !app.has_report || !app.path || !app.current.package) return;
+    if (app.busy || !app.has_report || !app.path || !package_kind()) return;
     if (app.current.broken > 0) {
         WCHAR number[32], question[256];
         _snwprintf(number, 32, L"%ld", app.current.broken);
@@ -1783,15 +1800,15 @@ static void package_now(void) {
         question[255] = L'\0';
         if (!confirm(question, T("Whoever installs it will have them too."))) return;
     }
-    int world = strcmp(app.current.package, "mcworld") == 0;
+    int world = strcmp(package_kind(), "mcworld") == 0, addon = strcmp(package_kind(), "mcaddon") == 0;
     IFileSaveDialog *dialog = NULL;
     if (FAILED(CoCreateInstance(&file_save_dialog, NULL, CLSCTX_INPROC_SERVER, &file_save_iface, (void **)&dialog))) {
         show_failure(T("Windows could not open its file dialog"), T("Nothing was changed."));
         return;
     }
-    COMDLG_FILTERSPEC type = {world ? T("Minecraft world (*.mcworld)") : T("Minecraft pack (*.mcpack)"), world ? L"*.mcworld" : L"*.mcpack"};
+    COMDLG_FILTERSPEC type = {world ? T("Minecraft world (*.mcworld)") : addon ? T("A file with everything (.mcaddon)") : T("Minecraft pack (*.mcpack)"), world ? L"*.mcworld" : addon ? L"*.mcaddon" : L"*.mcpack"};
     IFileSaveDialog_SetFileTypes(dialog, 1, &type);
-    IFileSaveDialog_SetDefaultExtension(dialog, world ? L"mcworld" : L"mcpack");
+    IFileSaveDialog_SetDefaultExtension(dialog, world ? L"mcworld" : addon ? L"mcaddon" : L"mcpack");
     IFileSaveDialog_SetTitle(dialog, T("Save the package"));
     WCHAR *whole = wide(app.path);
     if (whole) {
@@ -2175,6 +2192,7 @@ static int is_primary(int id) {
     if (id == ID_SHOW) return app.made != NULL;
     if (id == ID_BUILD) return app.targets != NULL && !app.made;
     if (app.made) return 0;
+    if (id == ID_PACKAGE) return repaired_file();
     if (id == ID_WORLD) return app.can_inspect && app.has_report && app.current.nothing && !app.targets;
     if (id == ID_APPLY) return app.fingerprint != NULL;
     if (id == ID_PREVIEW) return app.has_report && !app.fingerprint && app.path && app.current.broken > 0;
@@ -2852,8 +2870,21 @@ static void build_window(void) {
     SendMessageW(app.tips, TTM_SETMAXTIPWIDTH, 0, px(320));
 }
 
-/* The engine, next to the executable. */
+#ifdef ENGINE_INSIDE
+static void *engine_symbol(HMODULE engine, const char *name) {
+    (void)engine;
+    return inside_symbol(name);
+}
+#else
+/* through void*: Windows gives every symbol the same pointer type */
+static void *engine_symbol(HMODULE engine, const char *name) { return (void *)GetProcAddress(engine, name); }
+#endif
+
+/* The engine: next to the executable, or in it. */
 static int load_engine(void) {
+#ifdef ENGINE_INSIDE
+    HMODULE engine = NULL;
+#else
     WCHAR path[32768];
     DWORD n = GetModuleFileNameW(NULL, path, 32768);
     if (n == 0 || n >= 32768) return -1;
@@ -2862,22 +2893,22 @@ static int load_engine(void) {
     wcscpy(slash + 1, L"kebitx_ffi.dll");
     HMODULE engine = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!engine) return -1;
-    /* through void*: Windows gives every symbol the same pointer type */
-    ReportFn report = (ReportFn)(void *)GetProcAddress(engine, "kebitx_report_with_progress");
-    app.engine.plan = (PlanFn)(void *)GetProcAddress(engine, "kebitx_repair_plan");
-    app.engine.apply = (ApplyFn)(void *)GetProcAddress(engine, "kebitx_repair_apply");
-    app.engine.undo = (UndoFn)(void *)GetProcAddress(engine, "kebitx_repair_undo");
-    app.engine.places = (PlacesFn)(void *)GetProcAddress(engine, "kebitx_places");
-    app.engine.package = (ApplyFn)(void *)GetProcAddress(engine, "kebitx_package");
-    app.engine.world = (WorldFn)(void *)GetProcAddress(engine, "kebitx_world");
-    app.engine.convert_plan = (PlanFn)(void *)GetProcAddress(engine, "kebitx_convert_plan");
-    app.engine.convert = (ConvertFn)(void *)GetProcAddress(engine, "kebitx_convert");
-    app.engine.compare = (ConvertFn)(void *)GetProcAddress(engine, "kebitx_compare");
-    app.engine.build = (ApplyFn)(void *)GetProcAddress(engine, "kebitx_build");
-    app.engine.string_free = (FreeFn)(void *)GetProcAddress(engine, "kebitx_string_free");
-    app.engine.set_language = (SetLanguageFn)(void *)GetProcAddress(engine, "kebitx_set_language");
-    app.engine.languages = (LanguagesFn)(void *)GetProcAddress(engine, "kebitx_languages");
-    app.engine.tr = (TrFn)(void *)GetProcAddress(engine, "kebitx_tr");
+#endif
+    ReportFn report = (ReportFn)engine_symbol(engine, "kebitx_report_with_progress");
+    app.engine.plan = (PlanFn)engine_symbol(engine, "kebitx_repair_plan");
+    app.engine.apply = (ApplyFn)engine_symbol(engine, "kebitx_repair_apply");
+    app.engine.undo = (UndoFn)engine_symbol(engine, "kebitx_repair_undo");
+    app.engine.places = (PlacesFn)engine_symbol(engine, "kebitx_places");
+    app.engine.package = (ApplyFn)engine_symbol(engine, "kebitx_package");
+    app.engine.world = (WorldFn)engine_symbol(engine, "kebitx_world");
+    app.engine.convert_plan = (PlanFn)engine_symbol(engine, "kebitx_convert_plan");
+    app.engine.convert = (ConvertFn)engine_symbol(engine, "kebitx_convert");
+    app.engine.compare = (ConvertFn)engine_symbol(engine, "kebitx_compare");
+    app.engine.build = (ApplyFn)engine_symbol(engine, "kebitx_build");
+    app.engine.string_free = (FreeFn)engine_symbol(engine, "kebitx_string_free");
+    app.engine.set_language = (SetLanguageFn)engine_symbol(engine, "kebitx_set_language");
+    app.engine.languages = (LanguagesFn)engine_symbol(engine, "kebitx_languages");
+    app.engine.tr = (TrFn)engine_symbol(engine, "kebitx_tr");
     if (!report || !app.engine.places || !app.engine.package || !app.engine.world || !app.engine.convert_plan || !app.engine.convert || !app.engine.compare || !app.engine.build || !app.engine.plan || !app.engine.apply || !app.engine.undo || !app.engine.string_free ||
         !app.engine.set_language || !app.engine.languages || !app.engine.tr) {
         app.engine.tr = NULL;

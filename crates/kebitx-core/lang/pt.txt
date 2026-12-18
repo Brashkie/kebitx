@@ -403,3 +403,11 @@ Usar esta pasta
 Voltar
 Essa pasta não pode ser aberta.
 A biblioteca atual do kebitx precisa estar junto a este programa.
+Abrindo o arquivo
+Não é possível abrir esse arquivo
+O Kebitx precisa ler seus arquivos
+Permita para encontrar os pacotes e mundos deste telefone. Eles não saem dele: nada é enviado a lugar nenhum.
+Escolha uma pasta ou um arquivo, ou abra um .mcpack, .mcaddon ou .mcworld com o Kebitx a partir de qualquer outro app.
+Permitir acesso
+Arquivo
+Filtrar a lista

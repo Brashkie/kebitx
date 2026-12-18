@@ -1,3 +1,6 @@
 /target
 zig-out/
 .zig-cache/
+
+/apps/android/out/
+/apps/macos/out/

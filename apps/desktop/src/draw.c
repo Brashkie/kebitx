@@ -9,13 +9,15 @@
 
 /* ---------- colours and shapes ---------- */
 
+/* Two colours at once: each has eight bits of room above it. */
 static uint32_t mix(uint32_t under, uint32_t color, unsigned alpha) {
-    uint32_t out = 0;
-    for (int shift = 0; shift <= 16; shift += 8) {
-        unsigned a = (under >> shift) & 255, b = (color >> shift) & 255;
-        out |= ((a * (255 - alpha) + b * alpha + 127) / 255) << shift;
-    }
-    return out;
+    if (alpha >= 255) return color;
+    uint32_t rest = 255 - alpha;
+    uint32_t odd = (under & 0xFF00FF) * rest + (color & 0xFF00FF) * alpha + 0x800080;
+    uint32_t mid = ((under >> 8) & 0xFF) * rest + ((color >> 8) & 0xFF) * alpha + 0x80;
+    odd = ((odd + ((odd >> 8) & 0xFF00FF)) >> 8) & 0xFF00FF; /* a division by 255, rounded */
+    mid = (mid + (mid >> 8)) >> 8;
+    return odd | (mid & 0xFF) << 8;
 }
 
 uint32_t between(uint32_t a, uint32_t b, float t) { return mix(a, b, (unsigned)(t * 255 + 0.5f)); }
@@ -49,11 +51,23 @@ void fill_round(Canvas *c, Rect r, int radius, uint32_t from, uint32_t to, unsig
     float hw = (float)r.w / 2, hh = (float)r.h / 2, rad = (float)radius;
     Rect v = visible(c, r);
     for (int y = v.y; y < v.y + v.h; y++) {
+        uint32_t *row = c->pixels + (size_t)y * (size_t)c->w;
+        float qy = fabsf((float)(y - r.y) + 0.5f - hh) - (hh - rad);
+        /* only a corner is round: between them every pixel is whole */
+        int round = qy > 0 ? radius : 0, left = most(v.x, r.x + round), right = least(v.x + v.w, r.x + r.w - round);
         for (int x = v.x; x < v.x + v.w; x++) {
-            float qx = fabsf((float)(x - r.x) + 0.5f - hw) - (hw - rad), qy = fabsf((float)(y - r.y) + 0.5f - hh) - (hh - rad);
-            float cover = 1;
-            if (qx > 0 && qy > 0) cover = 0.5f - (sqrtf(qx * qx + qy * qy) - rad);
             uint32_t color = from == to ? from : between(from, to, (float)(x - r.x) / (float)r.w);
+            if (x >= left && x < right) {
+                if (from == to && alpha >= 255) {
+                    for (; x < right; x++) row[x] = color;
+                    x--;
+                } else {
+                    row[x] = mix(row[x], color, alpha);
+                }
+                continue;
+            }
+            float qx = fabsf((float)(x - r.x) + 0.5f - hw) - (hw - rad);
+            float cover = qx > 0 && qy > 0 ? 0.5f - (sqrtf(qx * qx + qy * qy) - rad) : 1;
             blend(c, x, y, color, cover, alpha);
         }
     }
@@ -197,6 +211,8 @@ typedef struct {
     int cmap_format, long_loca;
     unsigned units, glyphs, metrics;
     int ascent, descent;
+    size_t cff, cff_end, strings, global; /* a font of cubic curves: where its drawings and shared pieces are */
+    size_t selector, parts, local;        /* which part of the font a glyph is of; each has its own pieces */
 } Font;
 
 #define FONTS_MOST 6
@@ -221,6 +237,107 @@ static size_t table(const Font *f, size_t directory, const char *tag, size_t *si
     return 0;
 }
 
+/* ---------- CFF: the other way a font keeps its drawings ---------- */
+
+/* An INDEX: how many things, and where each one is. */
+static unsigned index_count(const Font *f, size_t at) { return u16at(f, at); }
+
+static size_t offset_in(const Font *f, size_t at, unsigned i) {
+    unsigned width = at + 2 < f->size ? f->data[at + 2] : 0;
+    size_t p = at + 3 + (size_t)i * width, v = 0;
+    if (width < 1 || width > 4 || p + width > f->size) return 0;
+    for (unsigned k = 0; k < width; k++) v = v << 8 | f->data[p + k];
+    return v;
+}
+
+/* The thing `i` of an INDEX, or 0 when there is none. */
+static size_t index_get(const Font *f, size_t at, unsigned i, size_t *size) {
+    unsigned count = index_count(f, at);
+    if (!at || i >= count) return 0;
+    size_t base = at + 2 + (size_t)(count + 1) * f->data[at + 2], from = offset_in(f, at, i), to = offset_in(f, at, i + 1);
+    if (!from || to < from || base + to > f->cff_end - 1) return 0;
+    *size = to - from;
+    return base + from;
+}
+
+static size_t index_end(const Font *f, size_t at) {
+    unsigned count = index_count(f, at);
+    if (!count) return at + 2;
+    return at + 2 + (size_t)(count + 1) * (at + 2 < f->size ? f->data[at + 2] : 0) + offset_in(f, at, count);
+}
+
+/* The numbers a DICT gives for an operator (1200 + n for those of two bytes); returns how many. */
+static int dict_get(const Font *f, size_t at, size_t size, int wanted, long out[2]) {
+    long stack[48];
+    int n = 0;
+    for (size_t p = at, end = at + size; p < end && end <= f->size;) {
+        int b = f->data[p++];
+        if (b <= 21) {
+            int op = b == 12 && p < end ? 1200 + f->data[p++] : b;
+            if (op == wanted) {
+                for (int i = 0; i < 2; i++) out[i] = i < n ? stack[i] : 0;
+                return n;
+            }
+            n = 0;
+            continue;
+        }
+        long v = 0;
+        if (b == 28) v = s16at(f, p), p += 2;
+        else if (b == 29) v = (int32_t)u32at(f, p), p += 4;
+        else if (b == 30) while (p < end && (f->data[p] & 15) != 15 && f->data[p] >> 4 != 15) p++;
+        else if (b <= 246) v = b - 139;
+        else if (b <= 250) v = (b - 247) * 256 + (p < end ? f->data[p] : 0) + 108, p++;
+        else v = -(b - 251) * 256 - (p < end ? f->data[p] : 0) - 108, p++;
+        if (b == 30) p++;
+        if (n < 48) stack[n++] = v;
+    }
+    return 0;
+}
+
+/* Where the pieces of a part are, from the DICT that says where its private one is. */
+static size_t local_pieces(const Font *f, size_t dict, size_t size) {
+    long place[2], pieces[2];
+    if (dict_get(f, dict, size, 18, place) != 2 || place[0] <= 0 || place[1] <= 0) return 0;
+    size_t at = f->cff + (size_t)place[1];
+    if (at > f->cff_end || (size_t)place[0] > f->cff_end - at) return 0;
+    if (!dict_get(f, at, (size_t)place[0], 19, pieces) || pieces[0] <= 0 || (size_t)pieces[0] > f->cff_end - at) return 0;
+    return at + (size_t)pieces[0];
+}
+
+static int cff_open(Font *f, size_t at, size_t size) {
+    if (size < 8 || f->data[at] != 1) return -1;
+    f->cff = at;
+    f->cff_end = at + size;
+    size_t names = at + f->data[at + 2], tops = index_end(f, names), length = 0;
+    size_t top = index_get(f, tops, 0, &length);
+    if (!top) return -1;
+    f->global = index_end(f, index_end(f, tops));
+    long v[2];
+    if (!dict_get(f, top, length, 17, v) || v[0] <= 0 || (size_t)v[0] >= size) return -1;
+    f->strings = at + (size_t)v[0];
+    if (dict_get(f, top, length, 1237, v) && v[0] > 0 && (size_t)v[0] < size) f->selector = at + (size_t)v[0];
+    if (dict_get(f, top, length, 1236, v) && v[0] > 0 && (size_t)v[0] < size) f->parts = at + (size_t)v[0];
+    f->local = local_pieces(f, top, length);
+    return f->global < f->cff_end ? 0 : -1;
+}
+
+static size_t pieces_of(const Font *f, unsigned glyph) {
+    if (!f->selector || !f->parts) return f->local;
+    unsigned part = 0;
+    if (f->data[f->selector] == 0) {
+        part = f->selector + 1 + glyph < f->size ? f->data[f->selector + 1 + glyph] : 0;
+    } else if (f->data[f->selector] == 3) {
+        unsigned ranges = u16at(f, f->selector + 1);
+        for (unsigned i = 0; i < ranges; i++) {
+            size_t range = f->selector + 3 + (size_t)i * 3;
+            if (range + 5 > f->size || glyph < u16at(f, range)) break;
+            part = f->data[range + 2];
+        }
+    }
+    size_t size = 0, dict = index_get(f, f->parts, part, &size);
+    return dict ? local_pieces(f, dict, size) : 0;
+}
+
 int font_add(Face face, const char *path) {
     if (font_count[face] >= FONTS_MOST) return -1;
     FILE *file = fopen(path, "rb");
@@ -235,7 +352,7 @@ int font_add(Face face, const char *path) {
     }
     fclose(file);
     size_t directory = f.size && memcmp(f.data, "ttcf", 4) == 0 ? u32at(&f, 12) : 0;
-    size_t head = 0, hhea = 0, maxp = 0, cmap = 0;
+    size_t head = 0, hhea = 0, maxp = 0, cmap = 0, curves = 0, curves_size = 0;
     if (f.size) {
         head = table(&f, directory, "head", NULL);
         hhea = table(&f, directory, "hhea", NULL);
@@ -244,8 +361,10 @@ int font_add(Face face, const char *path) {
         f.glyf = table(&f, directory, "glyf", &f.glyf_size);
         f.loca = table(&f, directory, "loca", &f.loca_size);
         f.hmtx = table(&f, directory, "hmtx", &f.hmtx_size);
+        curves = table(&f, directory, "CFF ", &curves_size);
     }
-    if (head && hhea && maxp && cmap && f.glyf && f.loca && f.hmtx) {
+    if (curves && cff_open(&f, curves, curves_size) != 0) f.cff = 0;
+    if (head && hhea && maxp && cmap && ((f.glyf && f.loca) || f.cff) && f.hmtx) {
         f.units = u16at(&f, head + 18);
         f.long_loca = s16at(&f, head + 50) != 0;
         f.ascent = s16at(&f, hhea + 4);
@@ -512,6 +631,171 @@ static void raster_glyph(Raster *r, const Font *f, unsigned glyph, const float m
     }
 }
 
+/* Draws a glyph of a CFF font; with no raster, only finds how much room it takes. */
+typedef struct {
+    Raster *raster;
+    const Font *font;
+    size_t local;
+    float stack[48], x, y, start_x, start_y, box[4]; /* box: left, bottom, right, top */
+    int n, hints, steps, open, ended, any;
+} Pen;
+
+static void pen_point(Pen *p, float x, float y) {
+    if (!p->any) p->box[0] = p->box[2] = x, p->box[1] = p->box[3] = y;
+    p->any = 1;
+    p->box[0] = fminf(p->box[0], x);
+    p->box[1] = fminf(p->box[1], y);
+    p->box[2] = fmaxf(p->box[2], x);
+    p->box[3] = fmaxf(p->box[3], y);
+}
+
+static void pen_segment(Pen *p, float x0, float y0, float x1, float y1) {
+    const Raster *r = p->raster;
+    if (r) raster_line(p->raster, x0 * r->scale - r->left, r->top - y0 * r->scale, x1 * r->scale - r->left, r->top - y1 * r->scale);
+}
+
+static void pen_line(Pen *p, float dx, float dy) {
+    float x = p->x + dx, y = p->y + dy;
+    pen_point(p, p->x, p->y);
+    pen_point(p, x, y);
+    pen_segment(p, p->x, p->y, x, y);
+    p->x = x;
+    p->y = y;
+}
+
+static void pen_curve(Pen *p, float ax, float ay, float bx, float by, float cx, float cy) {
+    float x0 = p->x, y0 = p->y, x1 = x0 + ax, y1 = y0 + ay, x2 = x1 + bx, y2 = y1 + by, x3 = x2 + cx, y3 = y2 + cy;
+    pen_point(p, x0, y0);
+    pen_point(p, x1, y1); /* a curve stays within its four points */
+    pen_point(p, x2, y2);
+    pen_point(p, x3, y3);
+    if (p->raster) {
+        float bend = (fabsf(x0 - 2 * x1 + x2) + fabsf(y0 - 2 * y1 + y2) + fabsf(x1 - 2 * x2 + x3) + fabsf(y1 - 2 * y2 + y3)) * p->raster->scale;
+        int steps = 1 + (int)sqrtf(bend * 3);
+        if (steps > 24) steps = 24;
+        float px = x0, py = y0;
+        for (int i = 1; i <= steps; i++) {
+            float t = (float)i / (float)steps, u = 1 - t, a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+            float x = a * x0 + b * x1 + c * x2 + d * x3, y = a * y0 + b * y1 + c * y2 + d * y3;
+            pen_segment(p, px, py, x, y);
+            px = x;
+            py = y;
+        }
+    }
+    p->x = x3;
+    p->y = y3;
+}
+
+static void pen_move(Pen *p, float dx, float dy) {
+    if (p->open) pen_segment(p, p->x, p->y, p->start_x, p->start_y);
+    p->open = 1;
+    p->start_x = p->x += dx;
+    p->start_y = p->y += dy;
+}
+
+static void pen_run(Pen *p, size_t at, size_t size, int depth) {
+    const Font *f = p->font;
+    float *s = p->stack;
+    for (size_t end = at + size; at < end && !p->ended;) {
+        if (p->steps++ > 20000) p->ended = 1;
+        int b = f->data[at++], n = p->n, i = 0;
+        if (b >= 32 || b == 28) {
+            float v;
+            if (b == 28) v = (float)s16at(f, at), at += 2;
+            else if (b <= 246) v = (float)(b - 139);
+            else if (b <= 250) v = (float)((b - 247) * 256 + (at < end ? f->data[at] : 0) + 108), at++;
+            else if (b <= 254) v = (float)(-(b - 251) * 256 - (at < end ? f->data[at] : 0) - 108), at++;
+            else v = (float)(int32_t)u32at(f, at) / 65536, at += 4;
+            if (p->n < 48) s[p->n++] = v;
+            continue;
+        }
+        if (b == 10 || b == 29) {
+            size_t pieces = b == 10 ? p->local : f->global, length = 0;
+            unsigned count = pieces ? index_count(f, pieces) : 0;
+            if (!n || depth > 9) return;
+            long which = (long)s[--p->n] + (count < 1240 ? 107 : count < 33900 ? 1131 : 32768);
+            size_t piece = which >= 0 && pieces ? index_get(f, pieces, (unsigned)which, &length) : 0;
+            if (piece) pen_run(p, piece, length, depth + 1);
+            continue;
+        }
+        if (b == 11) return;
+        switch (b) {
+        case 1: case 3: case 18: case 23: p->hints += n / 2; break;
+        case 19: case 20:
+            p->hints += n / 2;
+            at += (size_t)(p->hints + 7) / 8;
+            break;
+        /* before the first of these there may be one number more, the width */
+        case 21: if (n >= 2) pen_move(p, s[n - 2], s[n - 1]); break;
+        case 22: if (n >= 1) pen_move(p, s[n - 1], 0); break;
+        case 4: if (n >= 1) pen_move(p, 0, s[n - 1]); break;
+        case 14:
+            if (p->open) pen_segment(p, p->x, p->y, p->start_x, p->start_y);
+            p->ended = 1;
+            break;
+        case 5: for (; i + 1 < n; i += 2) pen_line(p, s[i], s[i + 1]); break;
+        case 6: case 7:
+            for (int flat = b == 6; i < n; i++, flat = !flat) pen_line(p, flat ? s[i] : 0, flat ? 0 : s[i]);
+            break;
+        case 8: case 24:
+            for (; i + 5 < n; i += 6) pen_curve(p, s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5]);
+            if (b == 24 && i + 1 < n) pen_line(p, s[i], s[i + 1]);
+            break;
+        case 25:
+            for (; i + 7 < n; i += 2) pen_line(p, s[i], s[i + 1]);
+            if (i + 5 < n) pen_curve(p, s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5]);
+            break;
+        case 26: {
+            float dx = n & 1 ? s[i++] : 0;
+            for (; i + 3 < n; i += 4, dx = 0) pen_curve(p, dx, s[i], s[i + 1], s[i + 2], 0, s[i + 3]);
+            break;
+        }
+        case 27: {
+            float dy = n & 1 ? s[i++] : 0;
+            for (; i + 3 < n; i += 4, dy = 0) pen_curve(p, s[i], dy, s[i + 1], s[i + 2], s[i + 3], 0);
+            break;
+        }
+        case 30: case 31:
+            for (int flat = b == 31; i + 3 < n; i += 4, flat = !flat) {
+                float last = n - i == 5 ? s[i + 4] : 0;
+                if (flat) pen_curve(p, s[i], 0, s[i + 1], s[i + 2], last, s[i + 3]);
+                else pen_curve(p, 0, s[i], s[i + 1], s[i + 2], s[i + 3], last);
+            }
+            break;
+        case 12: {
+            int op = at < end ? f->data[at++] : 0;
+            if (op == 34 && n >= 7) {
+                pen_curve(p, s[0], 0, s[1], s[2], s[3], 0);
+                pen_curve(p, s[4], 0, s[5], -s[2], s[6], 0);
+            } else if (op == 35 && n >= 12) {
+                pen_curve(p, s[0], s[1], s[2], s[3], s[4], s[5]);
+                pen_curve(p, s[6], s[7], s[8], s[9], s[10], s[11]);
+            } else if (op == 36 && n >= 9) {
+                pen_curve(p, s[0], s[1], s[2], s[3], s[4], 0);
+                pen_curve(p, s[5], 0, s[6], s[7], s[8], -(s[1] + s[3] + s[7]));
+            } else if (op == 37 && n >= 11) {
+                float dx = s[0] + s[2] + s[4] + s[6] + s[8], dy = s[1] + s[3] + s[5] + s[7] + s[9];
+                int wide = fabsf(dx) > fabsf(dy);
+                pen_curve(p, s[0], s[1], s[2], s[3], s[4], s[5]);
+                pen_curve(p, s[6], s[7], s[8], s[9], wide ? s[10] : -dx, wide ? -dy : s[10]);
+            }
+            break;
+        }
+        default: break;
+        }
+        p->n = 0;
+    }
+}
+
+static int pen_glyph(Raster *r, const Font *f, unsigned glyph, float box[4]) {
+    size_t size = 0, at = index_get(f, f->strings, glyph, &size);
+    if (!at) return 0;
+    Pen p = {.raster = r, .font = f, .local = pieces_of(f, glyph)};
+    pen_run(&p, at, size, 0);
+    if (box) memcpy(box, p.box, sizeof(p.box));
+    return p.any;
+}
+
 /* ---------- letters, each drawn once ---------- */
 
 typedef struct {
@@ -551,10 +835,16 @@ static const Letter *letter(Face face, int size, uint32_t c) {
     unsigned metric = glyph < f->metrics ? glyph : f->metrics - 1;
     float advance = (float)u16at(f, f->hmtx + (size_t)metric * 4) * scale;
     if (advance > 0.1f) l->advance = advance;
-    size_t length = 0, at = outline_of(f, glyph, &length);
-    if (!at) return l;
-    float x0 = (float)s16at(f, at + 2) * scale, y0 = (float)s16at(f, at + 4) * scale;
-    float x1 = (float)s16at(f, at + 6) * scale, y1 = (float)s16at(f, at + 8) * scale;
+    float box[4];
+    if (f->cff) {
+        if (!pen_glyph(NULL, f, glyph, box)) return l;
+    } else {
+        size_t length = 0, at = outline_of(f, glyph, &length);
+        if (!at) return l;
+        for (size_t i = 0; i < 4; i++) box[i] = (float)s16at(f, at + 2 + i * 2);
+    }
+    float x0 = box[0] * scale, y0 = box[1] * scale, x1 = box[2] * scale, y1 = box[3] * scale;
+    if (!(fabsf(x0) < 8192 && fabsf(y0) < 8192 && fabsf(x1) < 8192 && fabsf(y1) < 8192)) return l;
     l->left = (int)floorf(x0) - 1;
     l->top = (int)ceilf(y1) + 1;
     l->w = (int)ceilf(x1) + 2 - l->left;
@@ -567,7 +857,8 @@ static const Letter *letter(Face face, int size, uint32_t c) {
     l->cover = malloc((size_t)l->w * (size_t)l->h);
     if (r.cover && l->cover) {
         const float still[6] = {1, 0, 0, 1, 0, 0};
-        raster_glyph(&r, f, glyph, still, 0);
+        if (f->cff) pen_glyph(&r, f, glyph, NULL);
+        else raster_glyph(&r, f, glyph, still, 0);
         for (int y = 0; y < l->h; y++) {
             float sum = 0;
             for (int x = 0; x < l->w; x++) {

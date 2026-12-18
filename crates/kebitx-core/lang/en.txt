@@ -403,3 +403,11 @@ Use this folder
 Back
 That folder cannot be opened.
 The current kebitx library must be next to this program.
+Opening the file
+That file cannot be opened
+Kebitx needs to read your files
+Allow it to find the packs and worlds on this phone. They stay on it: nothing is sent anywhere.
+Choose a folder or a file, or open a .mcpack, .mcaddon or .mcworld with Kebitx from any other app.
+Allow access
+File
+Filter the list

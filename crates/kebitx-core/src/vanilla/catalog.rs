@@ -4,6 +4,7 @@
 //! mixes the two: the base layer is packed, the patch layers are loose.
 
 mod cache;
+pub use cache::dir as cache_dir;
 
 use super::brarchive::{self, Brarchive};
 use crate::filesystem::{asset_stem, is_asset};

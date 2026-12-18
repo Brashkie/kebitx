@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-minecraft-pack">
+    <comment>Minecraft pack or world</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.mcpack"/>
+    <glob pattern="*.mcaddon"/>
+    <glob pattern="*.mcworld"/>
+    <glob pattern="*.mctemplate"/>
+  </mime-type>
+</mime-info>

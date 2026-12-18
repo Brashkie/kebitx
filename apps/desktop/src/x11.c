@@ -359,7 +359,7 @@ static const char *const regular_names[] = {"NotoSans-Regular.ttf", "NotoSans[wg
                                             "Roboto-Regular.ttf", "OpenSans-Regular.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf", "Arimo-Regular.ttf", "FreeSans.ttf", NULL};
 static const char *const bold_names[] = {"NotoSans-Bold.ttf", "Ubuntu-B.ttf", "Roboto-Bold.ttf", "OpenSans-Bold.ttf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "Arimo-Bold.ttf", "FreeSansBold.ttf", NULL};
 /* for the characters those do not have */
-static const char *const wide_names[] = {"NotoSansSC-Regular.ttf", "NotoSansSC[wght].ttf", "wqy-microhei.ttc", "wqy-zenhei.ttc", "DroidSansFallbackFull.ttf", "DroidSansFallback.ttf", NULL};
+static const char *const wide_names[] = {"NotoSansSC-Regular.ttf", "NotoSansSC[wght].ttf", "NotoSansCJK-Regular.ttc", "NotoSansCJKsc-Regular.otf", "SourceHanSansSC-Regular.otf", "wqy-microhei.ttc", "wqy-zenhei.ttc", "DroidSansFallbackFull.ttf", "DroidSansFallback.ttf", NULL};
 
 typedef struct {
     char *regular[16], *bold[16], *wide[16], *any;
@@ -383,7 +383,7 @@ static void look_for_fonts(const char *folder, FontsFound *found, int depth) {
             continue;
         }
         size_t n = strlen(e->d_name);
-        if (n < 5 || (strcasecmp(e->d_name + n - 4, ".ttf") != 0 && strcasecmp(e->d_name + n - 4, ".ttc") != 0)) continue;
+        if (n < 5 || (strcasecmp(e->d_name + n - 4, ".ttf") != 0 && strcasecmp(e->d_name + n - 4, ".otf") != 0 && strcasecmp(e->d_name + n - 4, ".ttc") != 0)) continue;
         keep_font(found->regular, regular_names, e->d_name, path);
         keep_font(found->bold, bold_names, e->d_name, path);
         keep_font(found->wide, wide_names, e->d_name, path);
@@ -994,7 +994,7 @@ int main(int argc, char **argv) {
     if (config && *config) snprintf(settings, sizeof(settings), "%s/kebitx", config);
     else if (home) snprintf(settings, sizeof(settings), "%s/.config/kebitx", home);
     app.engine = load_engine();
-    const System system = {symbol, start, post, list, show, copy, paste, home ? home : "/", settings[0] && !app.capture_to ? settings : NULL, make_folder};
+    const System system = {symbol, start, post, list, show, copy, paste, home ? home : "/", settings[0] && !app.capture_to ? settings : NULL, make_folder, 0, NULL, NULL};
     app.running = 1;
     app.exposed = 1;
     if (ui_start(&system, language(), scale) != 0 && app.capture_to) return 2;

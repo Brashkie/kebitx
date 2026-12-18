@@ -403,3 +403,11 @@ Utiliser ce dossier
 Retour
 Ce dossier ne peut pas être ouvert.
 La bibliothèque kebitx à jour doit se trouver à côté de ce programme.
+Ouverture du fichier
+Impossible d'ouvrir ce fichier
+Kebitx a besoin de lire vos fichiers
+Autorisez-le pour trouver les packs et les mondes de ce téléphone. Ils y restent : rien n'est envoyé nulle part.
+Choisissez un dossier ou un fichier, ou ouvrez un .mcpack, .mcaddon ou .mcworld avec Kebitx depuis n'importe quelle autre application.
+Autoriser l'accès
+Fichier
+Filtrer la liste

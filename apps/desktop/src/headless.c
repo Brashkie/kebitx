@@ -2,6 +2,7 @@
  * and saves the picture. For tests, and to see on one system what another will show.
  *
  *   kebitx-headless <engine library> <font> <bold font> out.bmp [path] [--steps spau] [--with other]
+ *                   [--touch] [--area 0,60,1080,2000]
  *                   [--lang es] [--theme light] [--size 1224x801] [--click x,y]... [--scale 1.5]
  *
  * The steps are those of win32.c, and: C and B ask as the buttons do, y says yes, f chooses a folder,
@@ -101,7 +102,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     const char *path = NULL, *steps = "", *with = NULL, *language = "en", *theme = NULL;
-    int w = 1224, h = 801, clicks[64][2], click_count = 0;
+    int w = 1224, h = 801, clicks[64][2], click_count = 0, touch = 0, area[4] = {0};
     float scale = 1;
     for (int i = 5; i < argc; i++) {
         const char *next = i + 1 < argc ? argv[i + 1] : "";
@@ -110,6 +111,8 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--lang") == 0) language = next, i++;
         else if (strcmp(argv[i], "--theme") == 0) theme = next, i++;
         else if (strcmp(argv[i], "--scale") == 0) scale = (float)atof(next), i++;
+        else if (strcmp(argv[i], "--touch") == 0) touch = 1;
+        else if (strcmp(argv[i], "--area") == 0 && sscanf(next, "%d,%d,%d,%d", &area[0], &area[1], &area[2], &area[3]) == 4) i++;
         else if (strcmp(argv[i], "--size") == 0 && sscanf(next, "%dx%d", &w, &h) == 2) i++;
         else if (strcmp(argv[i], "--click") == 0 && click_count < 64 && sscanf(next, "%d,%d", &clicks[click_count][0], &clicks[click_count][1]) == 2) click_count++, i++;
         else path = argv[i];
@@ -118,9 +121,10 @@ int main(int argc, char **argv) {
     if (open_library(argv[1]) != 0) return 3;
     if (font_add(FACE_REGULAR, argv[2]) != 0) return 4;
     font_add(FACE_BOLD, argv[3]);
-    const System system = {symbol, start, post, list, show, copy, paste, ".", NULL, make_folder};
+    const System system = {symbol, start, post, list, show, copy, paste, ".", NULL, make_folder, touch, NULL, NULL};
     if (ui_start(&system, language, scale) != 0) return 3;
     ui_force(language, theme);
+    ui_area(area[0], area[1], area[2], area[3]);
     uint32_t *pixels = malloc((size_t)w * (size_t)h * 4);
     if (!pixels) return 1;
     ui_draw(pixels, w, h);
@@ -133,8 +137,14 @@ int main(int argc, char **argv) {
     }
     for (int i = 0; i < click_count; i++) {
         ui_draw(pixels, w, h);
-        ui_mouse_move(clicks[i][0], clicks[i][1]);
-        ui_mouse_down(clicks[i][0], clicks[i][1], (uint32_t)(i + 1) * 100);
+        uint32_t time = (uint32_t)(i + 1) * 100;
+        if (touch) {
+            ui_finger(clicks[i][0], clicks[i][1], time, FINGER_DOWN);
+            ui_finger(clicks[i][0], clicks[i][1], time, FINGER_UP);
+        } else {
+            ui_mouse_move(clicks[i][0], clicks[i][1]);
+            ui_mouse_down(clicks[i][0], clicks[i][1], time);
+        }
         settle();
     }
     ui_draw(pixels, w, h);

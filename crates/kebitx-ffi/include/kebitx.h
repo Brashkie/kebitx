@@ -39,7 +39,9 @@ char *kebitx_analyze(const char *path);
  * only for Bedrock, names what does not exist where that part just does nothing. With
  * "nothing": true, nothing could be checked (not a pack, a world or a mods folder;
  * a world with no packs; a behavior pack that names nothing): "summary" says why,
- * and it is no verdict on anything. Returns
+ * and it is no verdict on anything. A file of the game (.mcpack, .mcaddon, .mcworld,
+ * .mctemplate) is read from a copy of what it holds: "path" is then that folder, the one to
+ * repair or to package. Returns
  * NULL as kebitx_analyze does. Free the result with kebitx_string_free. It can
  * take seconds: call it away from a user interface's thread. */
 char *kebitx_report(const char *path);

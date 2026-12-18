@@ -7,6 +7,25 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-18
+
+### Added
+
+- **Kebitx for Android**, as an APK: the whole app, with a window made for phones and tablets. Lists follow the finger,
+  the system's back goes back, and a pack or a world opens with Kebitx from any other app. In C, with no Java and
+  no permission for the network. Android 7 or newer.
+- **Kebitx for macOS**, as a `.dmg`: the same window, for Apple Silicon and Intel in one app.
+- **One file for Windows:** `Kebitx-windows-x64.exe` has the engine inside. Nothing has to be beside it.
+- **A `.deb` for Linux**, x64 and ARM64, with the app in the applications menu and the CLI.
+- **[DOWNLOADS.md](DOWNLOADS.md):** a link for each system, always to the latest version, and how to open each
+  one for the first time.
+- **`.mcpack`, `.mcaddon`, `.mcworld` and `.mctemplate` files open in the app**, and a `.zip` of a Bedrock pack. What
+  they hold is read from a copy, and the file is never changed. After a repair, **Package...** makes a new one, an
+  add-on of several packs included.
+- The app reads fonts of cubic curves (CFF), so Chinese shows on Android and on Linux with Noto CJK.
+- CI uses each app as people get it: the APK on emulators of Android 7, 11 and 14, the `.dmg` on a Mac, the `.deb`
+  installed, and the `.exe` alone in a folder.
+
 ## [2.8.0] - 2026-12-18
 
 ### Added
@@ -568,7 +587,8 @@ packs and mods to Bedrock. It is written in Rust with the standard library only.
 - Java shaders have no general Bedrock equivalent.
 - The tests were run on Windows by the author. Linux and macOS are covered by CI.
 
-[Unreleased]: https://github.com/Brashkie/kebitx/compare/v2.8.0...HEAD
+[Unreleased]: https://github.com/Brashkie/kebitx/compare/v2.9.0...HEAD
+[2.9.0]: https://github.com/Brashkie/kebitx/compare/v2.8.0...v2.9.0
 [2.8.0]: https://github.com/Brashkie/kebitx/compare/v2.7.0...v2.8.0
 [2.7.0]: https://github.com/Brashkie/kebitx/compare/v2.6.0...v2.7.0
 [2.6.0]: https://github.com/Brashkie/kebitx/compare/v2.5.0...v2.6.0

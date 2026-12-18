@@ -152,6 +152,113 @@ jobs:
           zig-out/bin/kebitx-app.exe "$RUNNER_TEMP/pack" --steps pau --capture "$RUNNER_TEMP/flow.bmp"
           diff -r ../../fixtures/atlas_pack "$RUNNER_TEMP/pack"
           ls "$RUNNER_TEMP/pack.kebitx-backups"
+      # one file, with the engine inside: as people download it, alone in a folder
+      - name: The app as one file
+        shell: bash
+        run: |
+          cargo rustc --release -p kebitx-ffi --crate-type staticlib
+          (cd apps/desktop && zig build --release=safe -Dtarget=x86_64-windows-msvc -Dengine=../../target/release/kebitx_ffi.lib --prefix zig-out/one)
+          mkdir -p "$RUNNER_TEMP/alone"
+          cp apps/desktop/zig-out/one/bin/kebitx-app.exe "$RUNNER_TEMP/alone/Kebitx.exe"
+          cp -r fixtures/atlas_pack "$RUNNER_TEMP/pack2"
+          "$RUNNER_TEMP/alone/Kebitx.exe" "$RUNNER_TEMP/pack2" --steps pau --capture "$RUNNER_TEMP/one.bmp"
+          test -s "$RUNNER_TEMP/one.bmp"
+          diff -r fixtures/atlas_pack "$RUNNER_TEMP/pack2"
+          ls "$RUNNER_TEMP/pack2.kebitx-backups"
+
+  # the Mac app as people get it: from its .dmg, in a real window
+  macos-app:
+    name: macOS app
+    needs: fmt
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-app
+      - name: Build the app and its .dmg
+        run: bash apps/macos/build.sh --out "$RUNNER_TEMP/Kebitx.dmg"
+      - name: It draws its first screen and a report, and repairs through the window
+        run: |
+          mkdir -p "$RUNNER_TEMP/disk"
+          hdiutil attach -quiet -nobrowse -mountpoint "$RUNNER_TEMP/disk" "$RUNNER_TEMP/Kebitx.dmg"
+          cp -R "$RUNNER_TEMP/disk/Kebitx.app" "$RUNNER_TEMP/"
+          codesign --verify --deep --strict "$RUNNER_TEMP/Kebitx.app"
+          lipo -info "$RUNNER_TEMP/Kebitx.app/Contents/MacOS/kebitx-app"
+          app="$RUNNER_TEMP/Kebitx.app/Contents/MacOS/kebitx-app"
+          mkdir -p "$RUNNER_TEMP/shots"
+          # it fails when the picture comes out blank, or AppKit does not draw what was drawn
+          run() { perl -e 'alarm 60; exec @ARGV' "$app" "$@"; }
+          run --capture "$RUNNER_TEMP/shots/home.bmp"
+          run fixtures/atlas_pack --steps s --lang zh --capture "$RUNNER_TEMP/shots/report.bmp"
+          run fixtures/atlas_pack --steps f --lang es --theme light --capture "$RUNNER_TEMP/shots/browse.bmp"
+          cp -r fixtures/atlas_pack "$RUNNER_TEMP/pack"
+          run "$RUNNER_TEMP/pack" --steps pau --capture "$RUNNER_TEMP/shots/flow.bmp"
+          diff -r fixtures/atlas_pack "$RUNNER_TEMP/pack"
+          ls "$RUNNER_TEMP/pack.kebitx-backups"
+      - name: What it looks like
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-app-screens
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+
+  # the Android app, installed and used on an emulator: the oldest Android it runs on, the first
+  # that asks for the files in the settings, and a recent one
+  android-app:
+    name: Android app (API ${{ matrix.api }})
+    needs: fmt
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [24, 30, 34]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-app
+      - name: Build the APK
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          bash apps/android/build.sh --out "$RUNNER_TEMP/kebitx.apk"
+      - name: An emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image="system-images;android-${{ matrix.api }};default;x86_64"
+          yes | "$tools/sdkmanager" --licenses > /dev/null || true
+          "$tools/sdkmanager" --install emulator platform-tools "$image" > /dev/null
+          echo no | "$tools/avdmanager" create avd --force -n test -k "$image" -d pixel_4
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: It starts, asks for the files, opens a pack and is written to
+        timeout-minutes: 15
+        run: |
+          (cd fixtures/atlas_pack && zip -qr "$RUNNER_TEMP/atlas.mcpack" .)
+          nohup "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          adb wait-for-device
+          until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
+          sleep 10
+          adb shell input keyevent 82
+          bash apps/android/test.sh "$RUNNER_TEMP/kebitx.apk" "$RUNNER_TEMP/atlas.mcpack" "$RUNNER_TEMP/shots"
+      - name: What it looks like
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-app-screens-${{ matrix.api }}
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
 
   # the Linux app against a real X server with no screen: it draws, and repairs
   linux-app:
@@ -166,7 +273,7 @@ jobs:
         with:
           version: 0.14.1
       - name: A real X server, and a font
-        run: sudo apt-get update && sudo apt-get install -y xvfb fonts-dejavu-core
+        run: sudo apt-get update && sudo apt-get install -y xvfb fonts-dejavu-core desktop-file-utils
       - name: Build the C ABI
         run: cargo build --release -p kebitx-ffi
       - name: Build the app
@@ -191,6 +298,15 @@ jobs:
           run "$RUNNER_TEMP/pack" --steps pau --capture "$RUNNER_TEMP/shots/flow.bmp"
           diff -r ../../fixtures/atlas_pack "$RUNNER_TEMP/pack"
           ls "$RUNNER_TEMP/pack.kebitx-backups"
+      - name: The .deb installs, and what it installs runs
+        run: |
+          cargo build --release -p kebitx-cli
+          bin=apps/desktop/zig-out/bin
+          bash apps/linux/deb.sh amd64 target/release/kebitx $bin/kebitx-app $bin/libkebitx_ffi.so "$RUNNER_TEMP/kebitx.deb"
+          sudo apt-get install -y "$RUNNER_TEMP/kebitx.deb"
+          desktop-file-validate /usr/share/applications/kebitx.desktop
+          kebitx --version
+          xvfb-run -a -s "-screen 0 1280x1024x24" kebitx-app fixtures/atlas_pack --capture "$RUNNER_TEMP/shots/installed.bmp"
       - name: What it looks like
         if: always()
         uses: actions/upload-artifact@v4

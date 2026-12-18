@@ -16,6 +16,9 @@ pub fn extension_for(root: &Path) -> Option<&'static str> {
         Some("mcworld")
     } else if root.join("manifest.json").is_file() {
         Some("mcpack")
+    } else if crate::opened::is_copy(root) && !packs_in(root).is_empty() {
+        // an add-on opened from its file goes back to one
+        Some("mcaddon")
     } else {
         None
     }

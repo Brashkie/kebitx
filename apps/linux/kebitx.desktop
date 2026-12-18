@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kebitx
+Comment=Check, repair and convert Minecraft packs and worlds
+Comment[es]=Comprueba, repara y convierte packs y mundos de Minecraft
+Exec=kebitx-app %f
+Icon=kebitx
+Terminal=false
+Categories=Development;Utility;
+StartupWMClass=Kebitx
+MimeType=application/x-minecraft-pack;

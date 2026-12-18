@@ -56,6 +56,18 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
           echo "Releasing Kebitx $version (pre-release: $pre)" >> "$GITHUB_STEP_SUMMARY"
+      # Android only updates an app with one signed by the same key: without it there is no release
+      - name: The key that signs the APK is there
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE" ] || [ -z "$PASSWORD" ]; then
+            echo "::error::add the secrets ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD to the repository (see apps/android/README.md)"
+            exit 1
+          fi
+          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/key"
+          keytool -list -keystore "$RUNNER_TEMP/key" -storepass:env PASSWORD > /dev/null
 
   test:
     name: Tests before release
@@ -115,6 +127,29 @@ jobs:
         if: matrix.app
         working-directory: apps/desktop
         run: zig build --release=safe
+      # the downloads for people: always the same names, so a link to the latest one never changes
+      - name: One file for Windows
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: bash
+        run: |
+          cargo rustc --release --locked -p kebitx-ffi --crate-type staticlib --target ${{ matrix.target }}
+          (cd apps/desktop && zig build --release=safe -Dtarget=x86_64-windows-msvc \
+            -Dengine=../../target/${{ matrix.target }}/release/kebitx_ffi.lib --prefix zig-out/one)
+          mkdir -p people "$RUNNER_TEMP/alone"
+          cp apps/desktop/zig-out/one/bin/kebitx-app.exe people/Kebitx-windows-x64.exe
+          cp people/Kebitx-windows-x64.exe "$RUNNER_TEMP/alone/"
+          "$RUNNER_TEMP/alone/Kebitx-windows-x64.exe" fixtures/atlas_pack --capture "$RUNNER_TEMP/one.bmp"
+          test -s "$RUNNER_TEMP/one.bmp"
+      - name: A .deb for Linux
+        if: matrix.app && runner.os == 'Linux'
+        run: |
+          arch=amd64 name=x64
+          if [[ "${{ matrix.target }}" == aarch64* ]]; then arch=arm64 name=arm64; fi
+          out="target/${{ matrix.target }}/release"
+          mkdir -p people
+          bash apps/linux/deb.sh "$arch" "$out/kebitx" apps/desktop/zig-out/bin/kebitx-app "$out/libkebitx_ffi.so" "people/Kebitx-linux-$name.deb"
+          sudo apt-get update && sudo apt-get install -y "./people/Kebitx-linux-$name.deb"
+          kebitx --version | grep -F "${{ needs.prepare.outputs.version }}"
       - name: Package
         id: pkg
         shell: bash
@@ -173,10 +208,66 @@ jobs:
           name: kebitx-${{ matrix.target }}
           path: ${{ steps.pkg.outputs.file }}
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kebitx-app-${{ matrix.target }}
+          path: people/*
+          if-no-files-found: ignore
+
+  macos:
+    name: Kebitx for macOS
+    needs: [prepare, test]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build, and run it from its disk
+        run: |
+          mkdir -p dist
+          bash apps/macos/build.sh --out "$PWD/dist/Kebitx-macos.dmg"
+          mkdir -p "$RUNNER_TEMP/disk"
+          hdiutil attach -quiet -nobrowse -mountpoint "$RUNNER_TEMP/disk" dist/Kebitx-macos.dmg
+          "$RUNNER_TEMP/disk/Kebitx.app/Contents/MacOS/kebitx-app" fixtures/atlas_pack --capture "$RUNNER_TEMP/app.bmp"
+          test -s "$RUNNER_TEMP/app.bmp"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kebitx-macos-app
+          path: dist/Kebitx-macos.dmg
+          if-no-files-found: error
+
+  android:
+    name: Kebitx for Android
+    needs: [prepare, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - name: Build and sign
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEBITX_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" KEBITX_KEYSTORE="$RUNNER_TEMP/key"
+          echo "$KEYSTORE" | base64 -d > "$KEBITX_KEYSTORE"
+          mkdir -p dist
+          bash apps/android/build.sh --out "$PWD/dist/Kebitx-android.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kebitx-android-app
+          path: dist/Kebitx-android.apk
+          if-no-files-found: error
 
   publish:
     name: Publish "Kebitx ${{ needs.prepare.outputs.version }}"
-    needs: [prepare, build]
+    needs: [prepare, build, macos, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -203,20 +294,31 @@ jobs:
             on && index($0, "[") == 1 && index($0, "]: http") > 0 { next }
             on { print }
           ' CHANGELOG.md > notes.md
+          tag="${{ needs.prepare.outputs.tag }}"
+          files="https://github.com/${{ github.repository }}/releases/download/$tag"
           test -s notes.md || { echo "::error file=CHANGELOG.md::empty notes for $version"; exit 1; }
           {
             echo
             echo "---"
             echo
-            echo "**Downloads.** Pick the archive for your system; each one has the \`kebitx\` CLI,"
-            echo "README, CHANGELOG and LICENSE (and, except for the static musl builds, the C ABI"
-            echo "library with \`include/kebitx.h\`). Verify with \`SHA256SUMS\`."
+            echo "**The app.** One download for your system; [DOWNLOADS.md](https://github.com/Brashkie/kebitx/blob/$tag/DOWNLOADS.md) says how to open each one."
+            echo
+            echo "| System | Download |"
+            echo "|---|---|"
+            echo "| Windows 10 and 11 | [\`Kebitx-windows-x64.exe\`]($files/Kebitx-windows-x64.exe) |"
+            echo "| Android 7 or newer | [\`Kebitx-android.apk\`]($files/Kebitx-android.apk) |"
+            echo "| macOS 11 or newer | [\`Kebitx-macos.dmg\`]($files/Kebitx-macos.dmg) |"
+            echo "| Debian, Ubuntu, Mint (x64) | [\`Kebitx-linux-x64.deb\`]($files/Kebitx-linux-x64.deb) |"
+            echo "| Debian, Ubuntu, Raspberry Pi OS (ARM64) | [\`Kebitx-linux-arm64.deb\`]($files/Kebitx-linux-arm64.deb) |"
+            echo
+            echo "**The terminal.** The archives have the \`kebitx\` CLI (and, except for the static musl"
+            echo "builds, the C ABI library with \`include/kebitx.h\`). Verify any of them with \`SHA256SUMS\`."
             echo
             echo "| System | Archive |"
             echo "|---|---|"
-            echo "| Windows x64 | \`kebitx-$version-x86_64-pc-windows-msvc.zip\`, with the desktop app \`kebitx-app.exe\` |"
-            echo "| Linux x64 | \`kebitx-$version-x86_64-unknown-linux-gnu.tar.gz\`, with the desktop app (terminal only, static: \`-musl\`) |"
-            echo "| Linux ARM64 | \`kebitx-$version-aarch64-unknown-linux-gnu.tar.gz\`, with the desktop app (terminal only, static: \`-musl\`) |"
+            echo "| Windows x64 | \`kebitx-$version-x86_64-pc-windows-msvc.zip\`, with the app |"
+            echo "| Linux x64 | \`kebitx-$version-x86_64-unknown-linux-gnu.tar.gz\`, with the app (any Linux, static: \`-musl\`) |"
+            echo "| Linux ARM64 | \`kebitx-$version-aarch64-unknown-linux-gnu.tar.gz\`, with the app (any Linux, static: \`-musl\`) |"
             echo "| Android (Termux) | \`kebitx-$version-aarch64-unknown-linux-musl.tar.gz\` |"
             echo "| macOS Apple Silicon | \`kebitx-$version-aarch64-apple-darwin.tar.gz\` |"
             echo "| macOS Intel | \`kebitx-$version-x86_64-apple-darwin.tar.gz\` |"
@@ -232,5 +334,6 @@ jobs:
           files: |
             dist/*.zip
             dist/*.tar.gz
+            dist/Kebitx-*
             dist/SHA256SUMS
           fail_on_unmatched_files: true

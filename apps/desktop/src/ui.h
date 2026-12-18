@@ -25,9 +25,15 @@ typedef struct {
     const char *home;     /* where to start looking for folders */
     const char *settings; /* a folder for the settings, which may not exist yet; NULL: none are kept */
     int (*make_folder)(const char *folder);
+    /* for phones; all of it may be left out */
+    int touch;                  /* it is used with fingers: one tap opens */
+    void (*keyboard)(int up);   /* shows the keyboard on the screen, or takes it away */
+    int (*access)(int ask);     /* can files be read? With `ask`, the system is asked to let them */
 } System;
 
 enum { KEY_NONE, KEY_ENTER, KEY_ESCAPE, KEY_TAB, KEY_BACK, KEY_DELETE, KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_PAGE_UP, KEY_PAGE_DOWN, KEY_HOME, KEY_END, KEY_F5, KEY_LETTER };
+
+typedef enum { FINGER_DOWN, FINGER_MOVE, FINGER_UP, FINGER_LOST } FingerStep;
 
 /* Starts it; `language` is a code such as "es", used if none was chosen before. Returns -1 when the
  * engine is not there or is an older one: the window then says so. */
@@ -36,8 +42,20 @@ int ui_start(const System *system, const char *language, float scale);
 /* Overrides what the settings say, for tests. */
 void ui_force(const char *language, const char *theme);
 
+/* Where nothing covers the window (a phone's bars, its keyboard); all of it unless told. */
+void ui_area(int x, int y, int w, int h);
+
+/* The screen it is on has other pixels: how large things are drawn from now on. */
+void ui_scale(float scale);
+
+/* The window is looked at again: what the system was asked for may have been given. */
+void ui_awake(void);
+
 /* Opens a pack, a world or a mod; NULL: the first screen. */
 void ui_open(const char *path);
+
+/* What it says on top; never NULL. */
+const char *ui_header(void);
 
 int ui_dirty(void);
 int ui_busy(void);
@@ -48,6 +66,12 @@ void ui_draw(uint32_t *pixels, int w, int h);
 void ui_mouse_move(int x, int y);
 void ui_mouse_down(int x, int y, uint32_t time);
 void ui_wheel(int x, int y, int steps);
+/* A finger: put down, moved, lifted. A tap is a click; what is dragged scrolls, and goes on a little. */
+void ui_finger(int x, int y, uint32_t time, FingerStep step);
+/* It is scrolling by itself: `ui_tick` is to be called about 60 times a second. */
+int ui_moving(void);
+/* A phone's way back: 0 when there is nowhere to go back to. */
+int ui_back(void);
 void ui_key(int key, char letter, int control, int shift);
 void ui_text(const char *utf8, size_t bytes);
 void ui_note(void *note);

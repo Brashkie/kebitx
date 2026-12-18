@@ -414,18 +414,27 @@ own tools to package an APK.
     - [x] Drag and drop; text that follows the desktop's scale
     - [x] In the release archives, which are not published if it does not run from them
     - [ ] Seen on a real desktop: CI runs it on a real X server with no screen
-  - [ ] macOS, on the same core
+  - [ ] macOS, on the same core:
+    - [x] In C through the Objective-C runtime (`apps/desktop/src/mac.c`), one app for Apple Silicon and Intel
+    - [x] A `.dmg` in each release, not published if it does not run from it
+    - [ ] Seen on somebody's Mac: CI runs it on one with nobody at the screen
+    - [ ] Accents from dead keys, which need AppKit's text input
+  - [x] Windows as one `.exe`, with the engine inside; Linux as a `.deb`
+  - [x] `.mcpack`, `.mcaddon`, `.mcworld` and `.mctemplate` opened on every system, from a copy
+  - [x] Fonts of cubic curves (CFF), which is how Android and many Linux have Chinese
 - [x] Behavior packs checked, alone or as a world uses them, with the game's own files as the test
   against false findings
 - [x] A world in the game's folders reads the packs its lists activate from those folders; a repair
   stays in the world's own folder
 - [ ] Behavior pack to resource pack: an item's icon, a block's geometry and materials
 - [x] `kebitx analyze` on a folder that holds no pack: it says so, and fails
-- [ ] The engine as an Android library: `.so` files built with the NDK. `aarch64-linux-android`
-  already compiles in CI
+- [x] The engine as an Android library: `.so` files built with the NDK
 - [ ] Android storage, checked on a real device before any screen is designed: what an app can
   read of the game's folders, and what must go through the system's file picker
-- [ ] APK in C through `NativeActivity`, with layouts for phone and tablet
+- [x] APK in C through `NativeActivity`, with layouts for phone and tablet, signed, in each release
+- [x] CI installs it on Android 7, 11 and 14, opens a pack with it, goes back and writes in it
+- [ ] Text from keyboards that compose (Chinese, accents): they need Android's own text input
+- [ ] Handing a package straight to Minecraft from the app
 - [ ] Tablet and phone performance measured on real devices, large packs included
 
 ## Phase 9 — Kebitx as the whole toolbox

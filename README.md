@@ -74,7 +74,15 @@ then is it exported to the game or packed as a `.mcaddon`.
 
 ## Installation
 
-### Prebuilt binaries
+### The app
+
+| Windows | Android | macOS | Linux |
+|---|---|---|---|
+| [`.exe`](https://github.com/Brashkie/kebitx/releases/latest/download/Kebitx-windows-x64.exe) | [`.apk`](https://github.com/Brashkie/kebitx/releases/latest/download/Kebitx-android.apk) | [`.dmg`](https://github.com/Brashkie/kebitx/releases/latest/download/Kebitx-macos.dmg) | [`.deb` x64](https://github.com/Brashkie/kebitx/releases/latest/download/Kebitx-linux-x64.deb) · [`.deb` ARM64](https://github.com/Brashkie/kebitx/releases/latest/download/Kebitx-linux-arm64.deb) |
+
+They are always the latest version. **[DOWNLOADS.md](DOWNLOADS.md)** says how to open each one for the first time.
+
+### The terminal
 
 Download the archive for your system from the
 [latest release](https://github.com/Brashkie/kebitx/releases/latest), extract it and put
@@ -749,7 +757,7 @@ as the specification allows; 41 of Bedrock's own textures needed one or the othe
 the game's PNGs, those 41 included, it gives the same RGBA pixels as javax.imageio, the JDK's
 own decoder.
 
-`cargo test --workspace` shows 345 green (in the pure and the native build) (plus the Zig consumer's own `zig build test`), among them the core's fixture tests, the repair tests, the migration tests and the builder's
+`cargo test --workspace` shows 347 green (in the pure and the native build) (plus the Zig consumer's own `zig build test`), among them the core's fixture tests, the repair tests, the migration tests and the builder's
 end-to-end tests (a real filter program, every export target, the safety rule). Fixture tests use an **empty** vanilla
 catalog, or a fake install built from `fixtures/fake_install`, so their verdict does not
 depend on which Minecraft is installed on the machine. That is also why `horse_pack_broken` is
@@ -926,8 +934,7 @@ Bedrock, its animals, a dungeon with its chest and its spawner, and its water we
 
 ## Desktop app
 
-The desktop app for Windows and Linux comes in the archives of each release, and lives in
-`apps/desktop`. On Windows it is C on Win32, with no toolkit and no
+The app is a file for each system, in [DOWNLOADS.md](DOWNLOADS.md); it lives in `apps`. On Windows it is C on Win32, with no toolkit and no
 third-party library: 390 KB, plus the engine. It shows the same findings as `kebitx analyze`, with
 its progress and a Cancel button.
 
@@ -986,6 +993,19 @@ itself (and runs under Wayland through XWayland), draws the whole window, and re
 TrueType fonts; `KEBITX_FONT` names one if none is found. Its settings are in `~/.config/kebitx`. Bedrock is not
 made for Linux: what needs the game's files asks for `KEBITX_BEDROCK_DIR` (see [Platforms](#platforms)).
 CI runs it on a real X server with no screen; nobody has told of it on a desktop yet.
+
+**On macOS** it is the same window, in C through the Objective-C runtime, so nothing of Apple's SDK is needed to
+write it. `apps/macos/build.sh` makes `Kebitx.app` and its `.dmg` on a Mac, for Apple Silicon and Intel in one.
+Command does what Control does elsewhere, and its settings are in `~/Library/Application Support/kebitx`.
+
+**On Android** the window is one column, made for fingers: the buttons at the bottom, lists that scroll, the
+system's back, and the keyboard only when there is something to write. It is in C with no Java, and has no
+permission for the network. See [apps/android](apps/android/README.md) to build it. CI installs it and uses it on
+emulators of Android 7, 11 and 14; nobody has told of it on a phone yet.
+
+**A `.mcpack`, `.mcaddon`, `.mcworld` or `.mctemplate`** opens like a folder, on every system. What it holds is
+read from a copy in Kebitx's own cache, which goes away after two weeks: the file itself is never written to. After
+a repair, **Package...** makes a new file of the repaired copy.
 
 It repairs with the same rules as the CLI, with the safe fixes only (wrong case in a Bedrock pack or
 world, duplicate jars in a mods folder): a preview that writes nothing, a backup, a second analysis
@@ -1268,7 +1288,8 @@ kebitx/
 │   ├── kebitx-native/      # optional native kernel (`native` feature): the other crate with `unsafe`
 │   └── kebitx-cli/         # the `kebitx` executable (analyze, build, repair, compare, migrate)
 ├── apps/
-│   └── desktop/            # the desktop app: C on the system's own APIs, no toolkit (Windows today)
+│   ├── android/            # the Android app, in C with no Java
+│   └── desktop/            # the app's window, and Windows, Linux and macOS: C on the system's own APIs, no toolkit
 ├── native/
 │   └── zig/
 │       ├── kebitx-native/  # the optional native kernel: PNG unfiltering with SIMD

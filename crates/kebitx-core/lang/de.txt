@@ -403,3 +403,11 @@ Diesen Ordner verwenden
 Zurück
 Dieser Ordner kann nicht geöffnet werden.
 Die aktuelle kebitx-Bibliothek muss neben diesem Programm liegen.
+Datei wird geöffnet
+Diese Datei kann nicht geöffnet werden
+Kebitx muss deine Dateien lesen
+Erlaube es, um die Pakete und Welten auf diesem Telefon zu finden. Sie bleiben darauf: Es wird nichts verschickt.
+Wähle einen Ordner oder eine Datei, oder öffne eine .mcpack, .mcaddon oder .mcworld aus einer anderen App mit Kebitx.
+Zugriff erlauben
+Datei
+Liste filtern

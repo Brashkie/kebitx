@@ -31,6 +31,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod convert;
+pub mod opened;
 pub mod package;
 pub mod places;
 pub mod project;
@@ -581,6 +582,16 @@ pub fn report_to_json(root: &Path) -> Option<String> {
 }
 
 fn report_with(root: &Path, go: Progress) -> Option<String> {
+    if opened::is_one(root) {
+        // what it holds is what is analysed: the report's `path` is where
+        if !go(tr("Opening the file"), 0, 2) {
+            return Some(cancelled(root));
+        }
+        return match opened::open(root) {
+            Ok(folder) => report_with(&folder, go),
+            Err(why) => Some(unopened(root, why)),
+        };
+    }
     if project::is_project(root) {
         return Some(project::project_report(root));
     }
@@ -594,6 +605,19 @@ fn report_with(root: &Path, go: Progress) -> Option<String> {
         return java_report(root, go);
     }
     bedrock_report(root, go)
+}
+
+/// A file of the game that cannot be read, and why.
+fn unopened(root: &Path, why: String) -> String {
+    Lines {
+        kind: tr("That file cannot be opened").to_string(),
+        broken: 0,
+        summary: vec![why],
+        problems: Vec::new(),
+        notes: Vec::new(),
+        extra: vec![("nothing".to_string(), Json::Bool(true))],
+    }
+    .json(root)
 }
 
 /// A saved Java world: its packs are not what it holds, and nothing is judged. What

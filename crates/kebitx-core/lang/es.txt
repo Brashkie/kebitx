@@ -403,3 +403,11 @@ Usar esta carpeta
 Volver
 Esa carpeta no se puede abrir.
 La biblioteca actual de kebitx tiene que estar junto a este programa.
+Abriendo el archivo
+No se puede abrir ese archivo
+Kebitx necesita leer tus archivos
+Permítelo para encontrar los packs y mundos de este teléfono. No salen de él: no se envía nada a ningún sitio.
+Elige una carpeta o un archivo, o abre un .mcpack, .mcaddon o .mcworld con Kebitx desde cualquier otra app.
+Permitir acceso
+Archivo
+Filtrar la lista
