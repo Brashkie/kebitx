@@ -13,8 +13,9 @@
  *
  * opens path, or the list of places without one, runs the steps in order (s:
  * select the first row, p: preview the repair, a: apply it, without asking, u:
- * undo it, k: package it to the file `--package-to` names, w: read the world),
- * saves the window and
+ * undo it, k: package it to the file `--package-to` names, w: read the world, c:
+ * convert it, without asking, from the first world it can start from, m: compare it with
+ * the folder `--package-to` names, b: build it into the first of its targets, without asking), saves the window and
  * exits. `--theme dark|light` and `--lang es` override what the settings say, and
  * a test leaves no settings or recent items.
  */
@@ -60,9 +61,12 @@ enum {
     ID_COPY,
     ID_PACKAGE,
     ID_WORLD,
+    ID_CONVERT,
+    ID_COMPARE,
+    ID_BUILD,
     ID_CANCEL,
 
-    ID_PATH = 120,
+    ID_PATH = 150,
     ID_FOCUS_PATH,
     ID_FILTER,
     ID_FOCUS_FILTER,
@@ -73,6 +77,8 @@ enum {
     ID_DETAIL,
 
     ID_LANGUAGE_FIRST = 200,
+    ID_BASE_FIRST = 300,
+    ID_TARGET_FIRST = 420,
 
     TIMER_COPIED = 1,
     TIMER_ANIMATION = 2,
@@ -84,20 +90,23 @@ enum {
 #define BUTTON(id) app.buttons[(id) - ID_HOME]
 #define TILES 4
 
-typedef enum { JOB_REPORT, JOB_PLAN, JOB_APPLY, JOB_UNDO, JOB_PLACES, JOB_PACKAGE, JOB_WORLD } JobKind;
+typedef enum { JOB_REPORT, JOB_PLAN, JOB_APPLY, JOB_UNDO, JOB_PLACES, JOB_PACKAGE, JOB_WORLD, JOB_CONVERT, JOB_COMPARE, JOB_BUILD } JobKind;
 typedef enum { VERDICT_NONE, VERDICT_GOOD, VERDICT_BAD, VERDICT_NOTHING } Verdict;
 
 /* What a thread takes: one call into the engine. */
 typedef struct {
     JobKind kind;
     char *path;        /* the folder or file; the backup, for JOB_UNDO */
-    char *fingerprint; /* for JOB_APPLY; the file to write, for JOB_PACKAGE */
+    char *fingerprint; /* for JOB_APPLY; the file to write, for JOB_PACKAGE; the world
+                          to start from, or NULL, for JOB_CONVERT; the version from before, for
+                          JOB_COMPARE; into what, for JOB_BUILD */
 } Job;
 
 /* A row of the first screen: something on this computer to analyse. */
 typedef struct {
     char *what; /* in English: it says which colour and which tile */
     WCHAR *name, *path;
+    WCHAR *more; /* what else is known of it, or NULL */
 } Place;
 
 /* One thing to fix, and everything it touches. */
@@ -109,6 +118,7 @@ typedef struct {
 typedef int (*ProgressFn)(const char *, unsigned, unsigned, void *);
 typedef char *(*ReportFn)(const char *, ProgressFn, void *);
 typedef char *(*WorldFn)(const char *, ProgressFn, void *);
+typedef char *(*ConvertFn)(const char *, const char *, ProgressFn, void *);
 typedef char *(*PlanFn)(const char *);
 typedef char *(*ApplyFn)(const char *, const char *);
 typedef char *(*UndoFn)(const char *);
@@ -133,6 +143,10 @@ static struct {
         UndoFn undo;
         ApplyFn package;
         WorldFn world;
+        PlanFn convert_plan;
+        ConvertFn convert;
+        ConvertFn compare;
+        ApplyFn build;
         PlacesFn places;
         FreeFn string_free;
         SetLanguageFn set_language;
@@ -143,6 +157,7 @@ static struct {
     int busy;             /* a thread is in the engine */
     JobKind running;      /* which job it is, while busy */
     volatile LONG cancel; /* the analysis was asked to stop */
+    int closing;          /* the window closes as soon as the engine stops */
     unsigned step, steps_total;
     int phase;            /* of the animation while busy */
 
@@ -160,8 +175,16 @@ static struct {
 
     int home; /* the list shows the places, not a report */
     int inspecting; /* the list shows what a world has saved */
+    int converted;  /* ... or rather what of it did not go over whole: 1 a world, 2 a pack; or 3, what
+                       changed since an earlier version */
+    WCHAR *made;    /* the folder of the world just made, or NULL */
     WCHAR *world_details; /* the rest of what is known of it */
     int can_inspect; /* what is open is a world with saved data */
+    int can_compare; /* what is open can be compared with an earlier version */
+    char *targets;   /* what is open is an add-on project: what it builds into */
+    WCHAR *commands; /* ... and the programs of its own it runs for that, or NULL */
+    unsigned shown;  /* which of the buttons below are there, one bit each */
+    int can_convert; /* what is open has a form in the other edition */
     Place *places;
     size_t place_count;
     WCHAR *shortcuts[2]; /* game folders, for the file dialogs */
@@ -179,7 +202,7 @@ static struct {
     char language[8];
     int hot;          /* the button under the mouse */
     HBRUSH back_brush, card_brush, field_brush;
-    RECT path_card, hero_card, filter_card, list_card, detail_card;
+    RECT path_card, hero_card, filter_card, list_card, detail_card, bar;
     DWORD *logo; /* the logo at this window's size, or NULL */
     int logo_size;
     int compact; /* too narrow for every label: some buttons are only their icon */
@@ -601,13 +624,39 @@ static const WCHAR *button_icon(int id) {
     case ID_GROUP: return L"\xE8FD";
     case ID_PACKAGE: return L"\xE7B8";
     case ID_WORLD: return L"\xE909";
+    case ID_CONVERT: return L"\xE8AB";
+    case ID_COMPARE: return L"\xE8F1";
+    case ID_BUILD: return L"\xE7FC";
     default: return L"";
+    }
+}
+
+/* Without room for every word, the secondary buttons are only their icon. */
+static int is_small(int id) { return app.compact && id >= ID_SHOW && id <= ID_PACKAGE; }
+
+/* Does this button do anything now? Those that do not are not there: what is left is what can be
+ * done. */
+static int has_button(int id) {
+    int report = app.has_report && !app.home;
+    if (app.busy || !app.engine.report) return 0;
+    switch (id) {
+    case ID_PREVIEW: return report && app.path && !app.inspecting && !app.fingerprint && !app.current.nothing && app.verdict == VERDICT_BAD;
+    case ID_APPLY: return app.fingerprint != NULL;
+    case ID_UNDO: return app.backup != NULL;
+    case ID_SHOW: return app.path != NULL || (app.home && ListView_GetNextItem(app.list, -1, LVNI_SELECTED) >= 0);
+    case ID_COPY: return report && app.current.row_count > 0;
+    case ID_PACKAGE: return report && app.path && app.current.package;
+    case ID_WORLD: return app.path && app.can_inspect && (!app.inspecting || app.converted);
+    case ID_CONVERT: return app.path && app.can_convert;
+    case ID_COMPARE: return app.path && app.can_compare;
+    case ID_BUILD: return app.path && app.targets;
+    default: return 1;
     }
 }
 
 /* Wide enough for its words in whatever language. */
 static int action_width(int id) {
-    if (app.compact && id >= ID_SHOW && id <= ID_PACKAGE) return px(40);
+    if (is_small(id)) return px(40);
     WCHAR text[128];
     GetWindowTextW(BUTTON(id), text, 128);
     HDC dc = GetDC(app.window);
@@ -631,26 +680,56 @@ static void place(HWND control, RECT r) {
 }
 
 static int place_rows(void);
+static int is_primary(int id);
+static WCHAR *window_lines(const char *text);
 
 /* A report has one long column; the places, a name and where it is. */
 static void size_columns(void) {
     RECT area;
     GetClientRect(app.list, &area);
-    int kind = px(170);
+    int kind = px(app.home ? 212 : 170);
     int rest = area.right - kind - GetSystemMetricsForDpi(SM_CXVSCROLL, app.dpi);
     if (rest < px(100)) rest = px(100);
     int name = place_rows() ? rest * 3 / 5 : rest;
+    /* an amount next to its name, and not at the other end of a wide window */
+    if (app.inspecting && app.converted != 3 && name > px(430)) name = px(430);
+    if (app.converted == 3) name = rest - px(20);
     if (app.home) name = rest * 2 / 5;
     LVCOLUMNW column = {LVCF_TEXT};
     column.pszText = (WCHAR *)T("Type");
     ListView_SetColumn(app.list, 0, &column);
     column.pszText = (WCHAR *)(place_rows() ? T("Name") : T("Finding"));
     ListView_SetColumn(app.list, 1, &column);
-    column.pszText = (WCHAR *)(app.inspecting ? T("Amount") : T("Folder"));
+    column.pszText = (WCHAR *)(app.converted == 3 ? L"" : app.inspecting ? T("Amount") : T("Folder"));
     ListView_SetColumn(app.list, 2, &column);
     ListView_SetColumnWidth(app.list, 0, kind);
     ListView_SetColumnWidth(app.list, 1, name);
     ListView_SetColumnWidth(app.list, 2, place_rows() ? rest - name : 0);
+}
+
+/* The buttons under the reading, from the left: those that do something now. If the words do not
+ * fit, the secondary ones become icons; their tips say. */
+static void layout_bar(void) {
+    int x = app.bar.left, y = app.bar.top, h = app.bar.bottom - y, room = app.bar.right - x, needed = 0;
+    app.compact = 0;
+    app.shown = 0;
+    for (int id = ID_PREVIEW; id <= ID_BUILD; id++) {
+        if (!has_button(id)) continue;
+        app.shown |= 1u << (id - ID_PREVIEW);
+        needed += action_width(id) + px(8);
+    }
+    app.compact = needed > room;
+    /* what comes next goes first */
+    for (int turn = 1; turn >= 0; turn--) {
+        for (int id = ID_PREVIEW; id <= ID_BUILD; id++) {
+            if (!has_button(id) || is_primary(id) != turn) continue;
+            int w = action_width(id);
+            place(BUTTON(id), rect_of(x, y, w, h));
+            x += w + px(8);
+        }
+    }
+    int cancel_w = action_width(ID_CANCEL);
+    place(BUTTON(ID_CANCEL), rect_of(app.bar.right - cancel_w, y, cancel_w, h));
 }
 
 static void layout(void) {
@@ -694,7 +773,7 @@ static void layout(void) {
     y += tile_h + gap;
 
     /* narrowing what is in it */
-    int count_w = px(60), filter_h = px(34), group_w = action_width(ID_GROUP);
+    int count_w = px(60), filter_h = px(34), group_w = app.has_report && app.cause_count > 0 ? action_width(ID_GROUP) : -px(8);
     int filter_w = wide_ - count_w - group_w - px(16);
     app.filter_card = rect_of(x, y, filter_w, filter_h);
     place(app.filter, rect_of(x + px(36), y + px(7), filter_w - px(46), px(21)));
@@ -703,7 +782,7 @@ static void layout(void) {
     y += filter_h + px(8);
 
     /* what is in it, and what to do about it, at the end of the reading */
-    int bar_h = px(38), detail_h = px(70);
+    int bar_h = px(38), detail_h = px(104);
     int list_h = h - y - gap - detail_h - gap - bar_h - m;
     if (list_h < px(90)) list_h = px(90);
     app.list_card = rect_of(x, y, wide_, list_h);
@@ -713,52 +792,39 @@ static void layout(void) {
     place(app.detail, rect_of(x + px(12), y + px(8), wide_ - px(20), detail_h - px(16)));
     y += detail_h + gap;
 
-    /* if the words do not fit, the secondary ones become icons; their tips say */
-    app.compact = 0;
-    int needed = 0;
-    for (int id = ID_PREVIEW; id <= ID_WORLD; id++) {
-        if (id != ID_WORLD || app.can_inspect) needed += action_width(id) + px(8);
-    }
-    app.compact = needed > wide_;
-    int bx = x;
-    for (int id = ID_PREVIEW; id <= ID_WORLD; id++) {
-        if (id == ID_WORLD && !app.can_inspect) continue;
-        int bw = action_width(id);
-        place(BUTTON(id), rect_of(bx, y, bw, bar_h));
-        bx += bw + px(8);
-    }
-    int cancel_w = action_width(ID_CANCEL);
-    place(BUTTON(ID_CANCEL), rect_of(x + wide_ - cancel_w, y, cancel_w, bar_h));
+    app.bar = rect_of(x, y, wide_, bar_h);
+    layout_bar();
 
     size_columns();
     InvalidateRect(app.window, NULL, TRUE);
 }
 
+/* An analysis can stop, and a conversion, which takes away what it had written. */
+static int can_stop(JobKind kind) { return kind == JOB_COMPARE || kind == JOB_REPORT || kind == JOB_WORLD || kind == JOB_CONVERT; }
+
 /* What can be pressed now. */
 static void update_buttons(void) {
     int ready = app.engine.report != NULL && !app.busy;
-    int open = ready && app.path != NULL;
     EnableWindow(BUTTON(ID_HOME), ready);
     EnableWindow(BUTTON(ID_ANALYSE), ready && GetWindowTextLengthW(app.path_box) > 0);
     EnableWindow(BUTTON(ID_OPEN_FOLDER), ready);
     EnableWindow(BUTTON(ID_OPEN_FILE), ready);
     EnableWindow(BUTTON(ID_LANGUAGE), !app.busy);
-    EnableWindow(BUTTON(ID_PREVIEW), open);
-    EnableWindow(BUTTON(ID_APPLY), ready && app.fingerprint != NULL);
-    EnableWindow(BUTTON(ID_UNDO), ready && app.backup != NULL);
-    EnableWindow(BUTTON(ID_SHOW), ready && (app.path != NULL || (app.home && ListView_GetNextItem(app.list, -1, LVNI_SELECTED) >= 0)));
-    EnableWindow(BUTTON(ID_COPY), ready && app.has_report);
-    EnableWindow(BUTTON(ID_WORLD), ready && app.path && app.can_inspect && !app.inspecting);
     EnableWindow(BUTTON(ID_GROUP), ready && app.has_report && app.cause_count > 0);
-    EnableWindow(BUTTON(ID_PACKAGE), ready && app.has_report && app.path && app.current.package);
+    ShowWindow(BUTTON(ID_GROUP), app.has_report && app.cause_count > 0 ? SW_SHOWNA : SW_HIDE);
     /* an analysis can stop; a repair half done must not */
-    int can_cancel = app.busy && (app.running == JOB_REPORT || app.running == JOB_WORLD);
+    int can_cancel = app.busy && can_stop(app.running);
     EnableWindow(BUTTON(ID_CANCEL), can_cancel);
     ShowWindow(BUTTON(ID_CANCEL), can_cancel ? SW_SHOWNA : SW_HIDE);
-    /* while it works, those have nothing to do, and Cancel needs their place */
-    for (int id = ID_SHOW; id <= ID_PACKAGE; id++) ShowWindow(BUTTON(id), app.busy ? SW_HIDE : SW_SHOWNA);
-    /* only a world with saved data has it */
-    ShowWindow(BUTTON(ID_WORLD), !app.busy && app.can_inspect ? SW_SHOWNA : SW_HIDE);
+    unsigned now = 0;
+    for (int id = ID_PREVIEW; id <= ID_BUILD; id++) {
+        int there = has_button(id);
+        if (there) now |= 1u << (id - ID_PREVIEW);
+        EnableWindow(BUTTON(id), there);
+        ShowWindow(BUTTON(id), there ? SW_SHOWNA : SW_HIDE);
+    }
+    /* others than before: each in its new place */
+    if (now != app.shown) layout_bar();
     for (int id = ID_PREVIEW; id <= ID_CANCEL; id++) InvalidateRect(BUTTON(id), NULL, FALSE);
 }
 
@@ -792,6 +858,9 @@ static const char *row_type_key(size_t i) {
 static int row_tile(size_t i) {
     if (app.inspecting) {
         const char *what = app.places[i].what;
+        if (app.converted == 3) return strcmp(what, "New problem") == 0 || strcmp(what, "Pack gone") == 0 ? 1 : strcmp(what, "Fixed") == 0 ? 2 : 3;
+        if (app.converted == 2) return strcmp(what, "File converted") == 0 ? 1 : strcmp(what, "File to adapt") == 0 ? 2 : 3;
+        if (app.converted) return strncmp(what, "Block", 5) == 0 ? 1 : strncmp(what, "Entity", 6) == 0 ? 2 : 3;
         return strcmp(what, "Block") == 0 ? 1 : strcmp(what, "Entity") == 0 ? 2 : 3;
     }
     if (app.home) {
@@ -815,8 +884,11 @@ static void set_tile_labels(void) {
     static const char *const report_tiles[TILES] = {"All", "Problems", "Do nothing", "Notes"};
     static const char *const home_tiles[TILES] = {"All", "Worlds", "Behavior packs", "Resource packs"};
     static const char *const world_tiles[TILES] = {"All", "Block types", "Entity types", "Block entity types"};
+    static const char *const compare_tiles[TILES] = {"All", "Fail now", "Fixed", "Other changes"};
+    static const char *const pack_tiles[TILES] = {"All", "Converted", "To adapt", "To rebuild"};
+    static const char *const convert_tiles[TILES] = {"All", "In blocks", "In entities", "In contents"};
     for (int i = 0; i < TILES; i++) {
-        SetWindowTextW(BUTTON(ID_TILE_0 + i), T(app.inspecting ? world_tiles[i] : app.home ? home_tiles[i] : report_tiles[i]));
+        SetWindowTextW(BUTTON(ID_TILE_0 + i), T(app.converted == 3 ? compare_tiles[i] : app.converted == 2 ? pack_tiles[i] : app.converted ? convert_tiles[i] : app.inspecting ? world_tiles[i] : app.home ? home_tiles[i] : report_tiles[i]));
         InvalidateRect(BUTTON(ID_TILE_0 + i), NULL, FALSE);
     }
 }
@@ -889,6 +961,9 @@ static void forget_report(void) {
     app.verdict = VERDICT_NONE;
     app.home = 0;
     app.inspecting = 0;
+    app.converted = 0;
+    free(app.made);
+    app.made = NULL;
     for (size_t i = 0; i < app.cause_count; i++) {
         free(app.causes[i].what);
         free(app.causes[i].fix);
@@ -907,6 +982,16 @@ static void forget_report(void) {
     }
     SetWindowTextW(app.detail, L"");
     for (int i = 0; i < TILES; i++) InvalidateRect(BUTTON(ID_TILE_0 + i), NULL, FALSE);
+}
+
+/* Nothing is known yet of what is open. */
+static void forget_open(void) {
+    app.can_inspect = 0;
+    app.can_convert = 0;
+    app.can_compare = 0;
+    replace_text(&app.targets, NULL);
+    free(app.commands);
+    app.commands = NULL;
 }
 
 /* The engine's causes: count\twhat\tfix\tplaces. */
@@ -977,14 +1062,20 @@ static void show_analysis(const char *json) {
         return;
     }
     app.can_inspect = r->inspect;
+    app.can_convert = r->convert;
+    app.can_compare = r->compare;
+    replace_text(&app.targets, r->targets);
+    free(app.commands);
+    app.commands = r->targets && r->details ? window_lines(r->details) : NULL;
     if (r->nothing) {
-        set_verdict(VERDICT_NOTHING);
+        /* a world or a project with nothing to judge is not a warning */
+        set_verdict(r->inspect || r->targets ? VERDICT_NONE : VERDICT_NOTHING);
         set_text(app.header, r->kind);
         set_text(app.summary, r->summary);
         app.tiles_known = 0;
         for (int i = 0; i < TILES; i++) InvalidateRect(BUTTON(ID_TILE_0 + i), NULL, FALSE);
         SetWindowTextW(app.count, L"");
-        if (!r->inspect) replace_text(&app.path, NULL);
+        if (!r->inspect && !r->targets) replace_text(&app.path, NULL);
         else recent_add(app.path);
         return;
     }
@@ -1072,6 +1163,10 @@ static void show_package(const char *json) {
     for (int i = 0; i < TILES; i++) InvalidateRect(BUTTON(ID_TILE_0 + i), NULL, FALSE);
     SetWindowTextW(app.count, L"");
     set_verdict(r->package_file ? VERDICT_GOOD : VERDICT_NOTHING);
+    if (r->package_file) {
+        free(app.made);
+        app.made = wide(r->package_file);
+    }
 }
 
 static void free_place_rows(void) {
@@ -1079,6 +1174,7 @@ static void free_place_rows(void) {
         free(app.places[i].what);
         free(app.places[i].name);
         free(app.places[i].path);
+        free(app.places[i].more);
     }
     free(app.places);
     app.places = NULL;
@@ -1093,25 +1189,46 @@ static void free_places(void) {
     }
 }
 
-/* One note of the engine, as what\tname\tpath. */
+/* Lines as Windows wants them. */
+static WCHAR *window_lines(const char *text) {
+    char *lines = malloc(strlen(text) * 2 + 1), *to = lines;
+    if (!lines) return NULL;
+    for (const char *from = text; *from; from++) {
+        if (*from == '\n') *to++ = '\r';
+        *to++ = *from;
+    }
+    *to = '\0';
+    WCHAR *out = wide(lines);
+    free(lines);
+    return out;
+}
+
+/* One note of the engine, as what\tname\tpath, and what else there is to say of it. */
 static void add_place(char *note) {
     char *name = strchr(note, '\t');
     char *path = name ? strchr(name + 1, '\t') : NULL;
     if (!path) return;
     *name++ = '\0';
     *path++ = '\0';
+    char *more = strchr(path, '\t');
+    if (more) {
+        *more++ = '\0';
+        for (char *p = more; *p; p++)
+            if (*p == '\x1f') *p = '\n';
+    }
     if (strcmp(note, "Shortcut") == 0) {
         int slot = app.shortcuts[0] ? 1 : 0;
         if (!app.shortcuts[slot]) app.shortcuts[slot] = wide(path);
         return;
     }
-    Place place_ = {copy_text(note), wide(name), wide(path)};
+    Place place_ = {copy_text(note), wide(name), wide(path), more ? window_lines(more) : NULL};
     if (place_.what && place_.name && place_.path) {
         app.places[app.place_count++] = place_;
     } else {
         free(place_.what);
         free(place_.name);
         free(place_.path);
+        free(place_.more);
     }
 }
 
@@ -1130,6 +1247,8 @@ static void show_world(const char *json) {
     }
     if (!r->world_view) {
         set_verdict(VERDICT_NOTHING);
+        app.tiles_known = 0;
+        for (int i = 0; i < TILES; i++) InvalidateRect(BUTTON(ID_TILE_0 + i), NULL, FALSE);
         return;
     }
     free_place_rows();
@@ -1150,7 +1269,7 @@ static void show_world(const char *json) {
         format.lpDecimalSep = decimal;
         format.lpThousandSep = separator;
         WCHAR grouped[64];
-        if (GetNumberFormatEx(LOCALE_NAME_USER_DEFAULT, 0, app.places[i].path, &format, grouped, 64) > 0) {
+        if (app.places[i].path[0] && GetNumberFormatEx(LOCALE_NAME_USER_DEFAULT, 0, app.places[i].path, &format, grouped, 64) > 0) {
             WCHAR *kept = copy_wide(grouped);
             if (kept) {
                 free(app.places[i].path);
@@ -1160,25 +1279,16 @@ static void show_world(const char *json) {
     }
     free(app.world_details);
     app.world_details = NULL;
-    if (r->details) {
-        /* one per line, as Windows wants lines */
-        size_t size = strlen(r->details) * 2 + 1;
-        char *lines = malloc(size);
-        if (lines) {
-            char *to = lines;
-            for (const char *from = r->details; *from; from++) {
-                if (*from == '\n') *to++ = '\r';
-                *to++ = *from;
-            }
-            *to = '\0';
-            app.world_details = wide(lines);
-            free(lines);
-        }
-    }
+    if (r->details) app.world_details = window_lines(r->details);
     app.inspecting = 1;
+    if (r->compared) app.converted = 3;
+    if (r->package_file) {
+        app.converted = app.place_count && strncmp(app.places[0].what, "File ", 5) == 0 ? 2 : 1;
+        app.made = wide(r->package_file);
+    }
     refresh_list();
     if (app.world_details) SetWindowTextW(app.detail, app.world_details);
-    set_verdict(VERDICT_GOOD);
+    set_verdict(app.converted == 3 && !app.current.kept ? VERDICT_BAD : VERDICT_GOOD);
 }
 
 /* What was opened lately and is still there comes first. */
@@ -1290,6 +1400,9 @@ static DWORD WINAPI run_job(void *arg) {
     case JOB_PLACES: json = app.engine.places(); break;
     case JOB_PACKAGE: json = app.engine.package(job->path, job->fingerprint); break;
     case JOB_WORLD: json = app.engine.world(job->path, on_progress, NULL); break;
+    case JOB_COMPARE: json = app.engine.compare(job->path, job->fingerprint, on_progress, NULL); break;
+    case JOB_BUILD: json = app.engine.build(job->path, job->fingerprint); break;
+    case JOB_CONVERT: json = app.engine.convert(job->path, job->fingerprint, on_progress, NULL); break;
     }
     PostMessageW(app.window, WM_APP_DONE, (WPARAM)job->kind, (LPARAM)json);
     free(job->path);
@@ -1369,7 +1482,7 @@ static void open_path(const WCHAR *given) {
     }
     free(app.path);
     app.path = utf8;
-    app.can_inspect = 0;
+    forget_open();
     SetWindowTextW(app.path_box, path);
     /* another folder's backup is not undone from here: its path stays on the
        report that gave it, for `kebitx repair --undo` */
@@ -1411,9 +1524,89 @@ static void inspect_world(void) {
     start_job(JOB_WORLD, app.path, NULL, T("Reading the world..."));
 }
 
+static int confirm(const WCHAR *question, const WCHAR *details);
+
+/* A world to start from, of those the engine found: a menu under the button. The row chosen, or
+ * -1. */
+static int pick_base(const Report *plan) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return -1;
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, T("Which Bedrock world to start from? It is only read."));
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    for (size_t i = 0; i < plan->row_count && i < 100; i++) {
+        char name[160];
+        const char *from = strchr(plan->rows[i].text, '\t');
+        const char *end = from ? strchr(from + 1, '\t') : NULL;
+        if (!end) continue;
+        /* a lone & would underline the next letter */
+        size_t n = 0;
+        for (const char *p = from + 1; p < end && n + 3 < sizeof(name); p++) {
+            if (*p == '&') name[n++] = '&';
+            name[n++] = *p;
+        }
+        name[n] = '\0';
+        WCHAR *label = wide(name);
+        AppendMenuW(menu, MF_STRING, (UINT_PTR)(ID_BASE_FIRST + i), label ? label : L"?");
+        free(label);
+    }
+    RECT r;
+    GetWindowRect(BUTTON(ID_CONVERT), &r);
+    int chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_BOTTOMALIGN, r.left, r.top, app.window, NULL);
+    DestroyMenu(menu);
+    return chosen >= ID_BASE_FIRST ? chosen - ID_BASE_FIRST : -1;
+}
+
+/* The same for the other edition, after saying what will appear and where from. */
+static void convert_it(int ask) {
+    if (app.busy || !app.path || !app.can_convert) return;
+    char *json = app.engine.convert_plan(app.path);
+    Report plan;
+    int read = json ? report_parse(json, &plan) : -1;
+    if (json) app.engine.string_free(json);
+    if (read != 0) {
+        show_failure(T("It could not be converted"), T("Check the folder: the engine gave no answer."));
+        return;
+    }
+    WCHAR *question = wide(plan.kind), *details = wide(plan.summary);
+    char *base = NULL;
+    int go = !plan.nothing;
+    if (plan.nothing) {
+        if (ask) MessageBoxW(app.window, details ? details : L"", L"Kebitx", MB_OK | MB_ICONINFORMATION);
+        else show_failure(question ? question : L"", details ? details : L"");
+    } else if (plan.row_count > 0) {
+        int row = ask ? pick_base(&plan) : 0;
+        go = row >= 0 && (size_t)row < plan.row_count;
+        char *name = go ? strchr(plan.rows[row].text, '\t') : NULL;
+        char *path = name ? strchr(name + 1, '\t') : NULL;
+        if (path) {
+            *path = '\0';
+            base = copy_text(path + 1);
+            WCHAR *from = wide(name + 1);
+            WCHAR line[512];
+            fill_in(line, 512, T("It starts from {0}, which is only read."), 1, from ? from : L"");
+            size_t size = (details ? wcslen(details) : 0) + wcslen(line) + 4;
+            WCHAR *both = malloc(size * sizeof(WCHAR));
+            if (both) {
+                _snwprintf(both, size, L"%s\n%s", details ? details : L"", line);
+                both[size - 1] = L'\0';
+                free(details);
+                details = both;
+            }
+            free(from);
+        }
+        go = go && base != NULL;
+    }
+    if (go && ask) go = confirm(question ? question : L"", details ? details : L"");
+    if (go) start_job(JOB_CONVERT, app.path, base, T("Converting..."));
+    free(base);
+    free(question);
+    free(details);
+    report_free(&plan);
+}
+
 static void go_home(void) {
     if (app.busy) return;
-    app.can_inspect = 0;
+    forget_open();
     replace_text(&app.path, NULL);
     replace_text(&app.fingerprint, NULL);
     SetWindowTextW(app.path_box, L"");
@@ -1473,21 +1666,22 @@ static const GUID folder_memory = {0x6B7E2C10, 0x4F3A, 0x4E21, {0x9C, 0x1D, 0x2A
 static const GUID file_memory = {0x6B7E2C11, 0x4F3A, 0x4E21, {0x9C, 0x1D, 0x2A, 0x51, 0x7E, 0x90, 0x11, 0xA2}};
 
 /* Asks for a folder or a file, and opens it. */
-static void choose(int folder) {
-    if (app.busy) return;
+static WCHAR *pick_path(int folder, const WCHAR *title, const WCHAR *accept) {
+    WCHAR *picked = NULL;
+    if (app.busy) return NULL;
     IFileOpenDialog *dialog = NULL;
     HRESULT hr = CoCreateInstance(&file_open_dialog, NULL, CLSCTX_INPROC_SERVER, &file_open_iface, (void **)&dialog);
     if (FAILED(hr)) {
         show_failure(T("Windows could not open its file dialog"), T("Type or paste the path above, or drop the folder here."));
-        return;
+        return NULL;
     }
     FILEOPENDIALOGOPTIONS options = 0;
     IFileOpenDialog_GetOptions(dialog, &options);
     options |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | (folder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST);
     IFileOpenDialog_SetOptions(dialog, options);
     IFileOpenDialog_SetClientGuid(dialog, folder ? &folder_memory : &file_memory);
-    IFileOpenDialog_SetTitle(dialog, folder ? T("Choose a pack, a world or a mods folder") : T("Choose a mod or a pack"));
-    IFileOpenDialog_SetOkButtonLabel(dialog, T("Analyse"));
+    IFileOpenDialog_SetTitle(dialog, title);
+    IFileOpenDialog_SetOkButtonLabel(dialog, accept);
     if (!folder) {
         COMDLG_FILTERSPEC types[] = {{T("Mods and packs (*.jar, *.zip)"), L"*.jar;*.zip"}, {T("All files"), L"*.*"}};
         IFileOpenDialog_SetFileTypes(dialog, 2, types);
@@ -1507,13 +1701,65 @@ static void choose(int folder) {
         if (SUCCEEDED(IFileOpenDialog_GetResult(dialog, &item))) {
             WCHAR *path = NULL;
             if (SUCCEEDED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path))) {
-                open_path(path);
+                picked = copy_wide(path);
                 CoTaskMemFree(path);
             }
             IShellItem_Release(item);
         }
     }
     IFileOpenDialog_Release(dialog);
+    return picked;
+}
+
+static void choose(int folder) {
+    WCHAR *path = pick_path(folder, folder ? T("Choose a pack, a world or a mods folder") : T("Choose a mod or a pack"), T("Analyse"));
+    if (path) open_path(path);
+    free(path);
+}
+
+static void compare_with(const WCHAR *before) {
+    char *path = before ? narrow(before) : NULL;
+    if (path) start_job(JOB_COMPARE, app.path, path, T("Comparing..."));
+    free(path);
+}
+
+/* What is open, against a copy of it from before. */
+static void compare_now(void) {
+    if (app.busy || !app.path || !app.can_compare) return;
+    WCHAR *before = pick_path(1, T("Choose the version from before"), T("Compare"));
+    compare_with(before);
+    free(before);
+}
+
+/* A target's name for people, in the order the engine gave them. */
+static const WCHAR *target_label(const char *target) {
+    if (strcmp(target, "development") == 0) return T("Put it in the game, to try it");
+    if (strcmp(target, "mcaddon") == 0) return T("A file with everything (.mcaddon)");
+    if (strcmp(target, "mcpack") == 0) return T("A file for each pack (.mcpack)");
+    if (strcmp(target, "mcworld") == 0) return T("A world with the packs inside (.mcworld)");
+    return T("Folders, beside the project");
+}
+
+static void build_now(int ask) {
+    if (app.busy || !app.path || !app.targets) return;
+    char targets[8][16], copy[128];
+    int count = 0, chosen = 0;
+    snprintf(copy, sizeof(copy), "%s", app.targets);
+    for (char *word = strtok(copy, " "); word && count < 8; word = strtok(NULL, " ")) snprintf(targets[count++], sizeof(targets[0]), "%s", word);
+    if (!count) return;
+    if (ask) {
+        HMENU menu = CreatePopupMenu();
+        if (!menu) return;
+        for (int i = 0; i < count; i++) AppendMenuW(menu, MF_STRING, (UINT_PTR)(ID_TARGET_FIRST + i), target_label(targets[i]));
+        RECT r;
+        GetWindowRect(BUTTON(ID_BUILD), &r);
+        chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_BOTTOMALIGN, r.left, r.top, app.window, NULL) - ID_TARGET_FIRST;
+        DestroyMenu(menu);
+        if (chosen < 0 || chosen >= count) return;
+        /* someone else's project could run anything: it is seen before */
+        if (app.commands && !confirm(T("To build it, this project runs these programs. Do you trust it?"), app.commands)) return;
+    }
+    start_job(JOB_BUILD, app.path, targets[chosen], T("Building the add-on..."));
 }
 
 static const CLSID file_save_dialog = {0xC0B4E2F3, 0xBA21, 0x4773, {0x8D, 0xBA, 0x33, 0x5E, 0xC9, 0x46, 0xEB, 0x8B}};
@@ -1574,6 +1820,8 @@ static void show_in_explorer(void) {
     if (app.home) {
         int row = ListView_GetNextItem(app.list, -1, LVNI_SELECTED);
         if (row >= 0 && (size_t)row < app.view_count) path = app.places[app.view[row]].path;
+    } else if (app.made) {
+        path = app.made; /* what was just made, and not what it came from */
     } else if (app.path) {
         mine = wide(app.path);
         path = mine;
@@ -1708,6 +1956,9 @@ static void set_labels(void) {
     SetWindowTextW(BUTTON(ID_COPY), T("Copy report"));
     SetWindowTextW(BUTTON(ID_PACKAGE), T("Package..."));
     SetWindowTextW(BUTTON(ID_WORLD), T("Inspect world"));
+    SetWindowTextW(BUTTON(ID_CONVERT), T("Convert"));
+    SetWindowTextW(BUTTON(ID_COMPARE), T("Compare..."));
+    SetWindowTextW(BUTTON(ID_BUILD), T("Build..."));
     set_group_label();
     SetWindowTextW(BUTTON(ID_CANCEL), T("Cancel"));
     theme_label();
@@ -1720,6 +1971,9 @@ static void set_labels(void) {
     add_tip(ID_SHOW, T("Opens it in the file explorer."));
     add_tip(ID_PACKAGE, T("Puts everything in one file, ready to open in Minecraft."));
     add_tip(ID_WORLD, T("Reads everything saved in this world. Nothing is written."));
+    add_tip(ID_COMPARE, T("Says what changed since a copy from before, and what works no more. Nothing is written."));
+    add_tip(ID_BUILD, T("Checks it, and puts it in the game or in a file to share."));
+    add_tip(ID_CONVERT, T("Makes a copy for the other edition of the game. This one is not touched."));
     InvalidateRect(app.path_box, NULL, TRUE);
     InvalidateRect(app.filter, NULL, TRUE);
 }
@@ -1789,6 +2043,9 @@ static void next_step(void) {
         else if (step == L'u') undo_repair(0);
         else if (step == L'k' && app.package_to) package_to(app.package_to);
         else if (step == L'w') inspect_world();
+        else if (step == L'c') convert_it(0);
+        else if (step == L'm') compare_with(app.package_to);
+        else if (step == L'b') build_now(0);
         else continue;
         if (app.busy) return; /* it comes back here when it is done */
     }
@@ -1915,7 +2172,10 @@ static void paint(HDC target) {
 
 /* The way forward is the one that stands out. */
 static int is_primary(int id) {
-    if (id == ID_WORLD) return app.can_inspect && app.has_report && app.current.nothing;
+    if (id == ID_SHOW) return app.made != NULL;
+    if (id == ID_BUILD) return app.targets != NULL && !app.made;
+    if (app.made) return 0;
+    if (id == ID_WORLD) return app.can_inspect && app.has_report && app.current.nothing && !app.targets;
     if (id == ID_APPLY) return app.fingerprint != NULL;
     if (id == ID_PREVIEW) return app.has_report && !app.fingerprint && app.path && app.current.broken > 0;
     return 0;
@@ -1929,7 +2189,11 @@ static void paint_tile(Canvas *c, int id, const DRAWITEMSTRUCT *d, const WCHAR *
     FillRect(c->dc, &r, app.back_brush);
     GdiFlush();
     COLORREF tone = app.c.accent;
-    if (app.inspecting) {
+    if (app.converted == 3) {
+        tone = index == 1 ? app.c.bad : index == 2 ? app.c.good : index == 3 ? app.c.alt : app.c.accent;
+    } else if (app.converted == 2) {
+        tone = index == 1 ? app.c.good : index == 2 ? app.c.warn : index == 3 ? app.c.bad : app.c.accent;
+    } else if (app.inspecting) {
         tone = index == 2 ? app.c.good : index == 3 ? app.c.alt : app.c.accent;
     } else if (!app.home) {
         if (index == 1) tone = app.c.bad;
@@ -2025,6 +2289,8 @@ static void draw_button(const DRAWITEMSTRUCT *d) {
 static COLORREF row_tone(size_t i) {
     if (app.inspecting) {
         int tile = row_tile(i);
+        if (app.converted == 3) return tile == 1 ? app.c.bad : tile == 2 ? app.c.good : app.c.alt;
+        if (app.converted == 2) return tile == 1 ? app.c.good : tile == 2 ? app.c.warn : app.c.bad;
         return tile == 1 ? app.c.accent : tile == 2 ? app.c.good : app.c.alt;
     }
     if (app.home) {
@@ -2135,6 +2401,7 @@ static LRESULT CALLBACK on_list_message(HWND list, UINT message, WPARAM w, LPARA
         GetWindowTextW(app.filter, wanted, 8);
         const WCHAR *say = wanted[0] || app.tile ? T("Nothing in the list matches the filter.")
                            : app.home            ? T("Nothing found here. Choose a folder or a file above.")
+                           : app.can_inspect || app.targets ? T("Choose what to do with it below.")
                                                  : T("No findings to list.");
         RECT area, head;
         GetClientRect(list, &area);
@@ -2226,11 +2493,11 @@ static void show_detail(const WCHAR *text) {
 
 /* A thing a world has, how many, and the rest of what is known of it. */
 static void show_world_row(const Place *row) {
-    const WCHAR *rest = app.world_details ? app.world_details : L"";
+    const WCHAR *rest = row->more ? row->more : app.world_details ? app.world_details : L"";
     size_t size = wcslen(row->name) + wcslen(row->path) + wcslen(rest) + 16;
     WCHAR *text = malloc(size * sizeof(WCHAR));
     if (!text) return;
-    _snwprintf(text, size, L"%s: %s\r\n%s", row->name, row->path, rest);
+    _snwprintf(text, size, row->path[0] ? L"%s: %s\r\n%s" : L"%s%s\r\n%s", row->name, row->path, rest);
     text[size - 1] = L'\0';
     SetWindowTextW(app.detail, text);
     free(text);
@@ -2412,6 +2679,9 @@ static LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM w, LPARAM l
         case ID_COPY: copy_report(); break;
         case ID_PACKAGE: package_now(); break;
         case ID_WORLD: inspect_world(); break;
+        case ID_CONVERT: convert_it(1); break;
+        case ID_COMPARE: compare_now(); break;
+        case ID_BUILD: build_now(1); break;
         case ID_GROUP:
             app.by_cause = !app.by_cause;
             set_group_label();
@@ -2448,7 +2718,7 @@ static LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM w, LPARAM l
         case IDCANCEL: /* Esc */
             if (GetFocus() == app.filter && GetWindowTextLengthW(app.filter) > 0) {
                 SetWindowTextW(app.filter, L"");
-            } else if (app.busy && (app.running == JOB_REPORT || app.running == JOB_WORLD)) {
+            } else if (app.busy && can_stop(app.running)) {
                 InterlockedExchange(&app.cancel, 1);
                 SetWindowTextW(app.header, T("Cancelling..."));
                 EnableWindow(BUTTON(ID_CANCEL), FALSE);
@@ -2468,7 +2738,7 @@ static LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM w, LPARAM l
     }
     case WM_APP_PROGRESS: {
         WCHAR *stage = (WCHAR *)l;
-        if (app.busy && (app.running == JOB_REPORT || app.running == JOB_WORLD)) {
+        if (app.busy && can_stop(app.running)) {
             WCHAR a[16], b[16], line[512];
             app.step = LOWORD(w);
             app.steps_total = HIWORD(w);
@@ -2496,7 +2766,15 @@ static LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM w, LPARAM l
         case JOB_UNDO: show_outcome(json, T("The undo gave no answer")); break;
         case JOB_PLACES: show_places(json); break;
         case JOB_PACKAGE: show_package(json); break;
-        case JOB_WORLD: show_world(json); break;
+        case JOB_WORLD:
+        case JOB_CONVERT:
+        case JOB_COMPARE: show_world(json); break;
+        case JOB_BUILD: show_package(json); break;
+        }
+        if (app.closing) {
+            if (json) app.engine.string_free(json);
+            DestroyWindow(window);
+            return 0;
         }
         if (json) app.engine.string_free(json);
         layout();
@@ -2513,6 +2791,15 @@ static LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM w, LPARAM l
         /* a repair cut short would leave files half changed */
         if (app.busy && (app.running == JOB_APPLY || app.running == JOB_UNDO)) {
             MessageBoxW(window, T("A repair is running. It will finish in a moment."), L"Kebitx", MB_OK | MB_ICONINFORMATION);
+            return 0;
+        }
+        if (app.busy && app.running == JOB_BUILD && !confirm(T("It is still building. Close anyway?"), T("What it was exporting may be left half done."))) return 0;
+        /* half a world must not stay in the game: it stops first, and then this closes */
+        if (app.busy && app.running == JOB_CONVERT) {
+            app.closing = 1;
+            InterlockedExchange(&app.cancel, 1);
+            SetWindowTextW(app.header, T("Cancelling..."));
+            EnableWindow(BUTTON(ID_CANCEL), FALSE);
             return 0;
         }
         break;
@@ -2583,11 +2870,15 @@ static int load_engine(void) {
     app.engine.places = (PlacesFn)(void *)GetProcAddress(engine, "kebitx_places");
     app.engine.package = (ApplyFn)(void *)GetProcAddress(engine, "kebitx_package");
     app.engine.world = (WorldFn)(void *)GetProcAddress(engine, "kebitx_world");
+    app.engine.convert_plan = (PlanFn)(void *)GetProcAddress(engine, "kebitx_convert_plan");
+    app.engine.convert = (ConvertFn)(void *)GetProcAddress(engine, "kebitx_convert");
+    app.engine.compare = (ConvertFn)(void *)GetProcAddress(engine, "kebitx_compare");
+    app.engine.build = (ApplyFn)(void *)GetProcAddress(engine, "kebitx_build");
     app.engine.string_free = (FreeFn)(void *)GetProcAddress(engine, "kebitx_string_free");
     app.engine.set_language = (SetLanguageFn)(void *)GetProcAddress(engine, "kebitx_set_language");
     app.engine.languages = (LanguagesFn)(void *)GetProcAddress(engine, "kebitx_languages");
     app.engine.tr = (TrFn)(void *)GetProcAddress(engine, "kebitx_tr");
-    if (!report || !app.engine.places || !app.engine.package || !app.engine.world || !app.engine.plan || !app.engine.apply || !app.engine.undo || !app.engine.string_free ||
+    if (!report || !app.engine.places || !app.engine.package || !app.engine.world || !app.engine.convert_plan || !app.engine.convert || !app.engine.compare || !app.engine.build || !app.engine.plan || !app.engine.apply || !app.engine.undo || !app.engine.string_free ||
         !app.engine.set_language || !app.engine.languages || !app.engine.tr) {
         app.engine.tr = NULL;
         app.engine.languages = NULL;

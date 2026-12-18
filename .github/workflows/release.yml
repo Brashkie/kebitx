@@ -80,8 +80,8 @@ jobs:
       matrix:
         include:
           - { target: x86_64-pc-windows-msvc,     os: windows-latest,   ffi: true, app: true }
-          - { target: x86_64-unknown-linux-gnu,   os: ubuntu-22.04,     ffi: true }
-          - { target: aarch64-unknown-linux-gnu,  os: ubuntu-22.04-arm, ffi: true }
+          - { target: x86_64-unknown-linux-gnu,   os: ubuntu-22.04,     ffi: true, app: true }
+          - { target: aarch64-unknown-linux-gnu,  os: ubuntu-22.04-arm, ffi: true, app: true }
           # static binaries: any Linux, and Android from a terminal (Termux, adb shell)
           - { target: x86_64-unknown-linux-musl,  os: ubuntu-22.04,     ffi: false, musl: true }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-22.04-arm, ffi: false, musl: true }
@@ -136,7 +136,8 @@ jobs:
             done
           fi
           if [[ "${{ matrix.app }}" == "true" ]]; then
-            cp apps/desktop/zig-out/bin/kebitx-app.exe "dist/$name/"
+            suffix=""; [[ "${{ matrix.target }}" == *windows* ]] && suffix=".exe"
+            cp "apps/desktop/zig-out/bin/kebitx-app$suffix" "dist/$name/"
           fi
           cd dist
           if [[ "${{ matrix.target }}" == *windows* ]]; then
@@ -160,7 +161,12 @@ jobs:
         shell: bash
         run: |
           name="kebitx-${{ needs.prepare.outputs.version }}-${{ matrix.target }}"
-          "dist/$name/kebitx-app.exe" fixtures/atlas_pack --capture "$RUNNER_TEMP/app.bmp"
+          if [[ "${{ matrix.target }}" == *windows* ]]; then
+            "dist/$name/kebitx-app.exe" fixtures/atlas_pack --capture "$RUNNER_TEMP/app.bmp"
+          else
+            sudo apt-get update && sudo apt-get install -y xvfb fonts-dejavu-core
+            xvfb-run -a -s "-screen 0 1280x1024x24" "dist/$name/kebitx-app" fixtures/atlas_pack --capture "$RUNNER_TEMP/app.bmp"
+          fi
           test -s "$RUNNER_TEMP/app.bmp"
       - uses: actions/upload-artifact@v4
         with:
@@ -209,8 +215,8 @@ jobs:
             echo "| System | Archive |"
             echo "|---|---|"
             echo "| Windows x64 | \`kebitx-$version-x86_64-pc-windows-msvc.zip\`, with the desktop app \`kebitx-app.exe\` |"
-            echo "| Linux x64 | \`kebitx-$version-x86_64-unknown-linux-gnu.tar.gz\` (static: \`-musl\`) |"
-            echo "| Linux ARM64 | \`kebitx-$version-aarch64-unknown-linux-gnu.tar.gz\` (static: \`-musl\`) |"
+            echo "| Linux x64 | \`kebitx-$version-x86_64-unknown-linux-gnu.tar.gz\`, with the desktop app (terminal only, static: \`-musl\`) |"
+            echo "| Linux ARM64 | \`kebitx-$version-aarch64-unknown-linux-gnu.tar.gz\`, with the desktop app (terminal only, static: \`-musl\`) |"
             echo "| Android (Termux) | \`kebitx-$version-aarch64-unknown-linux-musl.tar.gz\` |"
             echo "| macOS Apple Silicon | \`kebitx-$version-aarch64-apple-darwin.tar.gz\` |"
             echo "| macOS Intel | \`kebitx-$version-x86_64-apple-darwin.tar.gz\` |"

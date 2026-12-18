@@ -7,6 +7,54 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-18
+
+### Added
+
+- **The Linux app looks and does as the one on Windows:** converting, comparing, building, packaging, the seven
+  languages, both themes, its own folder browser, the clipboard, and files dropped on the window. It is in C
+  with no library but libc: it speaks X11 itself, and draws everything into memory, with a TrueType reader
+  of its own for the system's fonts. It comes in the Linux archives of the release.
+- **One window for every system to come** (`ui.c`, `draw.c`), which a program with no screen also runs, so
+  what Linux shows is tested on any system.
+- **Convert a world from the app:** open a world and press **Convert**. It asks first, makes a new
+  world in the other game's own list, and shows what did not go over whole. From Java it offers the Bedrock
+  worlds to start from, the smallest first. Cancelling, or closing the window, takes away what was
+  half written. In the seven languages.
+- **Convert a Java pack or mod from the app**, with the same button: a new pack goes to the game's packs in
+  development, its recipes and the like to a behavior pack of the same name, and it is analysed at once. The
+  list says, by kind of file, what converted, what needs adapting and what has to be rebuilt, and each row
+  its reasons: the common ones in the seven languages, the rest in English.
+- **Compare two versions from the app:** of a pack or a world, what fails now and worked before, what was
+  fixed, and what was added or removed.
+- **Build an add-on from the app:** a folder with `kebitx.json` is an add-on project. It goes to the game or to a
+  file to share. The programs a project runs to be built are shown before, and it asks.
+- **`kebitx_compare` and `kebitx_build`** in the C ABI.
+- **`kebitx_convert_plan` and `kebitx_convert`** in the C ABI, with progress and cancellation.
+- **`kebitx convert` from Java to Bedrock takes what blocks hold and entities along:** items in their
+  slots, loot tables, the text of signs, what a spawner spawns, double chests joined; and entities with
+  their place, name, young, hands and cargo, a villager's trade, and an animal's variant where the game's
+  own definition has Java's word for it. Each is read back and compared whole. On a Java 26.3 world: 498
+  entities and 155 block entities written, all as meant. What has no proof is left out and counted.
+  Opened in Bedrock: its animals, a dungeon with its chest and its spawner, and water with no holes.
+- **The learned table knows how Bedrock keeps things:** which block entity each block carries and the
+  fields it always has, which parts of its definition each kind of entity has on, and which items of
+  blocks are saved without the block. Kinds and counts only: never a place, a name or a text somebody
+  wrote.
+- `--no-entities`, `--no-block-entities` and `--config` work from Java to Bedrock too.
+
+### Fixed
+
+- `KEBITX_COM_MOJANG` is used whenever that folder exists. It lost to a game folder that already had packs
+  in development, so what was meant for one folder went to the other.
+
+### Changed
+
+- **The app shows only the buttons that do something now**, with what comes next first. Amounts are next to their
+  names, details have more room, and a world or a project with nothing to judge is no longer a warning.
+- From Java to Bedrock, which half of a double chest a chest is no longer counts as a property lost: its
+  block entity keeps it.
+
 ## [2.7.0] - 2026-12-14
 
 ### Added
@@ -520,7 +568,8 @@ packs and mods to Bedrock. It is written in Rust with the standard library only.
 - Java shaders have no general Bedrock equivalent.
 - The tests were run on Windows by the author. Linux and macOS are covered by CI.
 
-[Unreleased]: https://github.com/Brashkie/kebitx/compare/v2.7.0...HEAD
+[Unreleased]: https://github.com/Brashkie/kebitx/compare/v2.8.0...HEAD
+[2.8.0]: https://github.com/Brashkie/kebitx/compare/v2.7.0...v2.8.0
 [2.7.0]: https://github.com/Brashkie/kebitx/compare/v2.6.0...v2.7.0
 [2.6.0]: https://github.com/Brashkie/kebitx/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/Brashkie/kebitx/compare/v2.3.0...v2.5.0

@@ -125,6 +125,19 @@ impl EntityTable {
         }
     }
 
+    /// Of given entities and their names.
+    #[cfg(test)]
+    pub(crate) fn with(java: &[(&str, &str)], bedrock: &HashMap<String, String>) -> Self {
+        EntityTable {
+            java: java
+                .iter()
+                .map(|(id, name)| (id.to_string(), name.to_string()))
+                .collect(),
+            professions: BTreeSet::new(),
+            bedrock: bedrock.clone().into_iter().collect(),
+        }
+    }
+
     /// Java's entity for a Bedrock one, and what that rests on.
     pub fn to_java(&self, bedrock: &str) -> Option<(String, Quality)> {
         let id = bare(bedrock);
@@ -156,6 +169,33 @@ impl EntityTable {
         // a name two Bedrock entities share says which only with the identifier's words
         let tells = bedrock_with_name == 1 || words(java).is_subset(&words(id));
         tells.then(|| ((*java).clone(), Quality::Likely))
+    }
+
+    /// Bedrock's entity for a Java one, and what that rests on. Two of Bedrock's can be the same
+    /// in Java (`villager` and `villager_v2`): the one worlds save (`seen`), or if none is, one
+    /// the game still defines.
+    pub fn to_bedrock(
+        &self,
+        java: &str,
+        seen: impl Fn(&str) -> bool,
+        defined: impl Fn(&str) -> bool,
+    ) -> Option<(String, Quality)> {
+        let java = bare(java);
+        let all: Vec<(&String, Quality)> = self
+            .bedrock
+            .keys()
+            .filter_map(|id| Some((id, self.to_java(id)?)))
+            .filter(|(_, (j, _))| j == java)
+            .map(|(id, (_, quality))| (id, quality))
+            .collect();
+        let pick = |of: &dyn Fn(&str) -> bool| {
+            let some: Vec<_> = all.iter().filter(|(id, _)| of(id)).collect();
+            some.iter()
+                .find(|(id, _)| *id == java)
+                .or(if some.len() == 1 { some.first() } else { None })
+                .map(|(id, quality)| ((*id).clone(), *quality))
+        };
+        pick(&seen).or_else(|| pick(&defined))
     }
 
     fn has_profession(&self, profession: &str) -> bool {

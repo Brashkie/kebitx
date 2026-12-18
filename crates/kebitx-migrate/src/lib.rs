@@ -10,6 +10,7 @@
 pub mod adapters;
 pub mod beings;
 pub mod blocks;
+pub mod carried;
 pub mod cem;
 pub mod content;
 pub mod convert;
@@ -18,6 +19,7 @@ pub mod functions;
 pub mod held;
 pub mod input;
 pub mod java;
+pub mod kept;
 pub mod lang;
 pub mod learned;
 pub mod loot;
@@ -30,6 +32,7 @@ pub mod sounds;
 pub mod states;
 pub mod terrain;
 pub mod to_bedrock;
+pub mod whole;
 
 pub use convert::{convert, Converted};
 pub use java::{JavaAssets, JavaJar};

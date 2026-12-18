@@ -85,6 +85,8 @@ pub struct ItemTable {
     java: BTreeSet<String>,
     java_names: HashMap<String, String>,
     bedrock_names: HashMap<String, String>,
+    /// Bedrock's items with a text of their own as items, and not only as blocks.
+    bedrock_own: BTreeSet<String>,
 }
 
 impl ItemTable {
@@ -123,11 +125,31 @@ impl ItemTable {
                 (!id.contains('.')).then(|| (id.to_string(), v.clone()))
             })
             .collect();
+        let bedrock_own = bedrock_lang
+            .keys()
+            .filter_map(|k| k.strip_prefix("item.")?.strip_suffix(".name"))
+            .map(str::to_string)
+            .collect();
         ItemTable {
             java,
             java_names,
             bedrock_names,
+            bedrock_own,
         }
+    }
+
+    /// Whether Bedrock has an item of Java's very identifier and English name.
+    pub fn same_in_bedrock(&self, java: &str) -> bool {
+        matches!(
+            (self.java_names.get(java), self.bedrock_names.get(java)),
+            (Some(a), Some(b)) if a.eq_ignore_ascii_case(b)
+        )
+    }
+
+    /// Whether Bedrock saves the block inside the item of a block: not if the item is one of
+    /// its own, as a hopper's.
+    pub fn saved_with_block(&self, bedrock: &str) -> bool {
+        !self.bedrock_own.contains(bedrock)
     }
 
     /// Java's item for a Bedrock one, and what that rests on. `None` if nothing says.
@@ -607,6 +629,7 @@ mod tests {
     }
     fn items() -> ItemTable {
         ItemTable {
+            bedrock_own: BTreeSet::new(),
             java: ["stick", "chest", "diamond_sword"]
                 .iter()
                 .map(|s| s.to_string())

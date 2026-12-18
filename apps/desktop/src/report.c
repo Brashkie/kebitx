@@ -275,6 +275,7 @@ int report_parse(const char *json, Report *out) {
                       : strcmp(key, "package") == 0     ? &out->package
                       : strcmp(key, "details") == 0     ? &out->details
                       : strcmp(key, "package_file") == 0 ? &out->package_file
+                      : strcmp(key, "targets") == 0     ? &out->targets
                                                         : NULL;
         if (slot) {
             char *v = read_string(&r, 1);
@@ -290,6 +291,15 @@ int report_parse(const char *json, Report *out) {
             rc = skip_value(&r, 0);
         } else if (strcmp(key, "inspect") == 0) {
             out->inspect = strncmp(r.at, "true", 4) == 0;
+            rc = skip_value(&r, 0);
+        } else if (strcmp(key, "compare") == 0) {
+            out->compare = strncmp(r.at, "true", 4) == 0;
+            rc = skip_value(&r, 0);
+        } else if (strcmp(key, "compared") == 0) {
+            out->compared = strncmp(r.at, "true", 4) == 0;
+            rc = skip_value(&r, 0);
+        } else if (strcmp(key, "convert") == 0) {
+            out->convert = strncmp(r.at, "true", 4) == 0;
             rc = skip_value(&r, 0);
         } else if (strcmp(key, "world_view") == 0) {
             out->world_view = strncmp(r.at, "true", 4) == 0;
@@ -342,6 +352,7 @@ void report_free(Report *r) {
     free(r->package);
     free(r->details);
     free(r->package_file);
+    free(r->targets);
     free(r->kind);
     free(r->path);
     free(r->summary);

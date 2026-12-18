@@ -148,9 +148,14 @@ mod tests {
             ("crates/kebitx-ffi/src/repair.rs", "tr(\""),
             ("crates/kebitx-ffi/src/world.rs", "tf(\""),
             ("crates/kebitx-ffi/src/world.rs", "tr(\""),
+            ("crates/kebitx-ffi/src/convert.rs", "tf(\""),
+            ("crates/kebitx-ffi/src/convert.rs", "tr(\""),
+            ("crates/kebitx-ffi/src/project.rs", "tf(\""),
+            ("crates/kebitx-ffi/src/project.rs", "tr(\""),
             ("crates/kebitx-ffi/src/package.rs", "tf(\""),
             ("crates/kebitx-ffi/src/package.rs", "tr(\""),
             ("apps/desktop/src/win32.c", "T(\""),
+            ("apps/desktop/src/ui.c", "T(\""),
         ];
         let mut seen = 0;
         for (file, marker) in sources {

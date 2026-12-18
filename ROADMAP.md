@@ -384,7 +384,9 @@ own tools to package an APK.
     preview showed
   - [x] progress and cancellation of the analysis: between mods in a mods folder, between stages
     elsewhere
-  - [ ] compare, migrate and build
+  - [x] convert a world either way: what it would do, and then doing it, with progress and cancellation
+  - [x] convert a Java pack or mod, into the game's packs in development
+  - [x] compare two versions, and build an add-on project
 - [ ] Desktop:
   - [x] Windows, in C on Win32 (`apps/desktop`): open a folder or a file, or drop one, and read the
     report; the analysis runs on its own thread
@@ -392,20 +394,26 @@ own tools to package an APK.
   - [x] The app in the release's Windows archive, with nothing to install
   - [x] Reading long reports: a filter, a verdict in colour, what does nothing apart from what is broken,
     the report to copy, the folder to open, recent items, light and dark themes
+  - [x] Converting a world, straight into the other game's worlds, and a Java pack into Bedrock's
+  - [x] What of a pack converts, by kind of file, in the seven languages
+  - [ ] Every reason behind it in the seven languages: the common ones are, the rest are in English
+  - [x] Only the buttons that do something now, with what comes next first
+  - [x] Comparing with an earlier version, and building an add-on project
   - [x] Findings grouped by what to fix, and packing a pack or a world into one file
   - [x] The logo, its colours and the icon
   - [x] Seven languages for the window and the findings, from one catalogue in the engine
   - [ ] A native speaker's review of each translation
   - [ ] The reasons inside a repair's preview lines are still in English
-  - [ ] The Linux window: the new look, the languages and the filter
+  - [x] The Linux window: the same look, languages, filter and buttons as on Windows
   - [x] Finding what to open: a first screen with what can be checked on this computer (from the
     engine, for every system's app), a path box, the system's file dialog, and shortcuts
   - [ ] Linux, on the same core:
     - [x] In C with the X11 protocol itself, no library but libc (`apps/desktop/src/x11.c`), with its own
       folder browser, as X11 has no system dialog
-    - [ ] Seen working: CI runs it under Xvfb; it has never run on a real desktop
-    - [ ] In the release archives, once CI has shown it works
-    - [ ] Drag and drop; text that follows the desktop's scale
+    - [x] Its own drawing and text, shared by the systems to come, and tested with no screen on any
+    - [x] Drag and drop; text that follows the desktop's scale
+    - [x] In the release archives, which are not published if it does not run from them
+    - [ ] Seen on a real desktop: CI runs it on a real X server with no screen
   - [ ] macOS, on the same core
 - [x] Behavior packs checked, alone or as a world uses them, with the game's own files as the test
   against false findings
@@ -458,7 +466,9 @@ which converts terrain both ways but leaves most entities behind.
 - [x] Open a converted world in Bedrock: it loads, with its terrain as in Java
 - [x] Java to Bedrock: the nether and the end, each on the template's own dimension
 - [x] Java to Bedrock: water inside the blocks Bedrock keeps wet, from Bedrock worlds
-- [ ] Java to Bedrock: what blocks hold and entities
+- [x] Java to Bedrock: what blocks hold and entities, as Bedrock worlds save them
+- [x] Open in Bedrock a world converted with its chests and entities
+- [ ] Java to Bedrock: vaults, trial spawners, armour, enchantments, the colour of a sheep
 - [ ] Java to Bedrock: wall torches, the sides of fences and walls, beds: no proof yet
 - [x] Water inside other blocks, as `waterlogged`: written, and not fully proven yet
 - [x] Java's block properties from Java worlds' palettes, kept in the learned table
@@ -472,8 +482,8 @@ which converts terrain both ways but leaves most entities behind.
 - [ ] Pack explorer: browse what a pack has, with textures and icons on screen, by the own decoder
 - [ ] Apply the optimizer: shrink oversized icons and textures, with a preview, a backup and an undo
 - [ ] Remove what is unused, as a repair: `kebitx repair` knows it, the app does not offer it yet
-- [ ] Compare two versions of a pack from the app
-- [ ] Migrate Java to Bedrock from the app, with its report and its proofs
+- [x] Compare two versions of a pack from the app
+- [x] Migrate Java to Bedrock from the app, with its report and its reasons
 - [ ] Make a new pack from a template, with a valid manifest and new UUIDs
 - [ ] Install a pack or a world straight into the game's folders, with an undo
 - [ ] A report to hand over: HTML or JSON, from the app

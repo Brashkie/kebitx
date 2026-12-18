@@ -16,6 +16,10 @@
 //! char*       kebitx_places(void);              // the packs, worlds and mods on this computer
 //! char*       kebitx_world(path, progress, user);   // what a world has saved; it can be cancelled
 //! char*       kebitx_package(const char* path, const char* out); // one file for the game
+//! char*       kebitx_convert_plan(const char* path);  // what converting a world would do: writes nothing
+//! char*       kebitx_convert(path, base, progress, user); // a world as a new one of the other edition
+//! char*       kebitx_build(const char* path, const char* target); // an add-on project
+//! char*       kebitx_compare(path, before, progress, user); // what changed, and what works no more
 //! int         kebitx_set_language(const char* code); // what reports say from now on
 //! const char* kebitx_languages(void);           // static: every code and name
 //! const char* kebitx_tr(const char* english);   // a text of the list, translated
@@ -26,8 +30,10 @@
 //! entry point catches it and answers `NULL` instead.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod convert;
 pub mod package;
 pub mod places;
+pub mod project;
 pub mod repair;
 pub mod world;
 
@@ -212,6 +218,99 @@ pub unsafe extern "C" fn kebitx_package(
     out(catch_unwind(|| {
         package::package_json(Path::new(&path), Path::new(&out_file))
     }))
+}
+
+/// What converting a world to the other edition, or a Java pack or mod to Bedrock, would do: a JSON
+/// report with the question in `kind`
+/// and, from Java, the Bedrock worlds it can start from as notes, `World\tname\tpath`, the best
+/// first. With `nothing` when it cannot be done, and why. Writes nothing.
+///
+/// # Safety
+/// As `kebitx_report`.
+#[no_mangle]
+pub unsafe extern "C" fn kebitx_convert_plan(path: *const c_char) -> *mut c_char {
+    // SAFETY: passed on with the caller's guarantee.
+    unsafe { call(path, convert::plan_json) }
+}
+
+/// Converts a world, or a Java pack, to a new one among the other game's, only reading this one: a
+/// JSON report
+/// as `kebitx_world`'s, of what did not go over whole, with the new folder as `package_file`.
+/// `base` is one of the worlds of the plan, from Java; NULL from Bedrock. `progress` as in
+/// `kebitx_report_with_progress`: cancelled, nothing of the new world is left.
+///
+/// # Safety
+/// `path` and `base` as the `path` of `kebitx_report`, and the rest as
+/// `kebitx_report_with_progress`.
+#[no_mangle]
+pub unsafe extern "C" fn kebitx_convert(
+    path: *const c_char,
+    base: *const c_char,
+    progress: ProgressFn,
+    user: *mut c_void,
+) -> *mut c_char {
+    // SAFETY: passed on with the caller's guarantee.
+    let (path, base) = unsafe { (text_of(path), text_of(base)) };
+    let Some(path) = path else {
+        return std::ptr::null_mut();
+    };
+    let mut go = |stage: &str, done: usize, total: usize| {
+        let Some(f) = progress else { return true };
+        let stage = CString::new(stage.replace('\0', "")).unwrap_or_default();
+        // SAFETY: the caller guarantees `f` and `user`; `stage` outlives the call.
+        unsafe { f(stage.as_ptr(), done as c_uint, total as c_uint, user) == 0 }
+    };
+    out(catch_unwind(AssertUnwindSafe(|| {
+        convert::convert_report(Path::new(&path), base.as_deref().map(Path::new), &mut go)
+    })))
+}
+
+/// Builds an add-on project into one of the `targets` of its report: a JSON report, with
+/// `package_file` when it worked. It runs the project's own programs, which its report lists in
+/// `details`: ask before. NULL for a target there is not.
+///
+/// # Safety
+/// `path` and `target` as the `path` of `kebitx_report`.
+#[no_mangle]
+pub unsafe extern "C" fn kebitx_build(path: *const c_char, target: *const c_char) -> *mut c_char {
+    // SAFETY: passed on with the caller's guarantee.
+    let (path, target) = unsafe { (text_of(path), text_of(target)) };
+    let (Some(path), Some(target)) = (path, target) else {
+        return std::ptr::null_mut();
+    };
+    out(catch_unwind(|| {
+        project::build_json(Path::new(&path), &target)
+    }))
+}
+
+/// Compares a pack or a world with an earlier version of itself: a JSON report whose notes are
+/// `what\tname\t`, with `world_view` and `compared`, and `kept` when nothing that worked fails now.
+/// Only reads. `progress` as in `kebitx_report_with_progress`.
+///
+/// # Safety
+/// `path` and `before` as the `path` of `kebitx_report`, and the rest as
+/// `kebitx_report_with_progress`.
+#[no_mangle]
+pub unsafe extern "C" fn kebitx_compare(
+    path: *const c_char,
+    before: *const c_char,
+    progress: ProgressFn,
+    user: *mut c_void,
+) -> *mut c_char {
+    // SAFETY: passed on with the caller's guarantee.
+    let (path, before) = unsafe { (text_of(path), text_of(before)) };
+    let (Some(path), Some(before)) = (path, before) else {
+        return std::ptr::null_mut();
+    };
+    let mut go = |stage: &str, done: usize, total: usize| {
+        let Some(f) = progress else { return true };
+        let stage = CString::new(stage.replace('\0', "")).unwrap_or_default();
+        // SAFETY: the caller guarantees `f` and `user`; `stage` outlives the call.
+        unsafe { f(stage.as_ptr(), done as c_uint, total as c_uint, user) == 0 }
+    };
+    out(catch_unwind(AssertUnwindSafe(|| {
+        project::compare_json(Path::new(&path), Path::new(&before), &mut go)
+    })))
 }
 
 /// Chooses the language of what is said from now on, for the whole process, by
@@ -482,6 +581,9 @@ pub fn report_to_json(root: &Path) -> Option<String> {
 }
 
 fn report_with(root: &Path, go: Progress) -> Option<String> {
+    if project::is_project(root) {
+        return Some(project::project_report(root));
+    }
     if kebitx_world::java::is_world(root) {
         return Some(java_world_report(root));
     }
@@ -509,6 +611,7 @@ fn java_world_report(root: &Path) -> String {
         extra: vec![
             ("nothing".to_string(), Json::Bool(true)),
             ("inspect".to_string(), Json::Bool(true)),
+            ("convert".to_string(), Json::Bool(true)),
         ],
     }
     .json(root)
@@ -669,7 +772,7 @@ fn java_report(root: &Path, go: Progress) -> Option<String> {
             summary,
             problems,
             notes,
-            extra: Vec::new(),
+            extra: vec![("convert".to_string(), Json::Bool(true))],
         }
         .json(root),
     )
@@ -811,6 +914,7 @@ fn bedrock_report(root: &Path, go: Progress) -> Option<String> {
         let mut extra = vec![("nothing".to_string(), Json::Bool(true))];
         if world::has_database(root) {
             extra.push(("inspect".to_string(), Json::Bool(true)));
+            extra.push(("convert".to_string(), Json::Bool(true)));
         }
         if let Some(extension) = package::extension_for(root) {
             extra.push(("package".to_string(), Json::Str(extension.to_string())));
@@ -857,9 +961,11 @@ fn bedrock_report(root: &Path, go: Progress) -> Option<String> {
                 ),
                 ("problem_causes".to_string(), Json::Arr(problem_causes)),
                 ("dead_causes".to_string(), Json::Arr(dead_causes)),
+                ("compare".to_string(), Json::Bool(true)),
             ];
             if world::has_database(root) {
                 extra.push(("inspect".to_string(), Json::Bool(true)));
+                extra.push(("convert".to_string(), Json::Bool(true)));
             }
             if let Some(extension) = package::extension_for(root) {
                 extra.push(("package".to_string(), Json::Str(extension.to_string())));

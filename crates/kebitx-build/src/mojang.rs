@@ -66,9 +66,38 @@ pub fn all_roots() -> Vec<PathBuf> {
 }
 
 pub fn com_mojang() -> Option<PathBuf> {
-    let c = candidates();
+    choose(
+        env::var_os("KEBITX_COM_MOJANG").map(PathBuf::from),
+        &candidates(),
+    )
+}
+
+/// The folder named by hand if it is there, whatever the others have; then as said above.
+fn choose(named: Option<PathBuf>, c: &[PathBuf]) -> Option<PathBuf> {
+    if let Some(named) = named.filter(|p| p.is_dir()) {
+        return Some(named);
+    }
     c.iter()
         .find(|p| p.join("development_behavior_packs").is_dir())
         .or_else(|| c.iter().find(|p| p.is_dir()))
         .cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_named_by_hand_wins_over_one_already_in_use() {
+        let dir = env::temp_dir().join(format!("kebitx-mojang-{}", std::process::id()));
+        let (named, used) = (dir.join("named"), dir.join("used"));
+        std::fs::create_dir_all(&named).unwrap();
+        std::fs::create_dir_all(used.join("development_behavior_packs")).unwrap();
+        let all = [named.clone(), used.clone()];
+        assert_eq!(choose(Some(named.clone()), &all), Some(named.clone()));
+        // not named, or not there: the one in use, as ever
+        assert_eq!(choose(None, &all), Some(used.clone()));
+        assert_eq!(choose(Some(dir.join("gone")), &all), Some(used));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

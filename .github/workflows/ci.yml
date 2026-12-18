@@ -165,8 +165,8 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.14.1
-      - name: A real X server, and the fonts every desktop has
-        run: sudo apt-get update && sudo apt-get install -y xvfb xfonts-base
+      - name: A real X server, and a font
+        run: sudo apt-get update && sudo apt-get install -y xvfb fonts-dejavu-core
       - name: Build the C ABI
         run: cargo build --release -p kebitx-ffi
       - name: Build the app
@@ -181,9 +181,11 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/shots"
           run() { xvfb-run -a -s "-screen 0 1280x1024x24" zig-out/bin/kebitx-app "$@"; }
-          # it fails when the picture comes out blank
+          # it fails when the picture comes out blank, or the window does not have what was drawn
           run --capture "$RUNNER_TEMP/shots/home.bmp"
           run ../../fixtures/atlas_pack --steps s --capture "$RUNNER_TEMP/shots/report.bmp"
+          run ../../fixtures/atlas_pack --steps f --lang es --theme light --capture "$RUNNER_TEMP/shots/browse.bmp"
+          run ../../fixtures/atlas_pack --lang de --steps l --capture "$RUNNER_TEMP/shots/language.bmp"
           # preview, apply and undo, on a copy: the very bytes come back
           cp -r ../../fixtures/atlas_pack "$RUNNER_TEMP/pack"
           run "$RUNNER_TEMP/pack" --steps pau --capture "$RUNNER_TEMP/shots/flow.bmp"

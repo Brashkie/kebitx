@@ -1,8 +1,10 @@
 /* kebitx's desktop app on Linux, in C with no library at all but libc: it speaks
  * the X11 protocol over the server's socket, so neither libX11 nor its headers are
  * needed to build it or to run it. It works under Wayland too, through XWayland.
- * The engine is libkebitx_ffi.so, next to the executable; the window shows what
- * it says, and decides nothing itself.
+ * The engine is libkebitx_ffi.so, next to the executable.
+ *
+ * What the window shows is in ui.c, drawn into memory with draw.c, text included:
+ * here it is put on the screen, and what people do is passed on.
  *
  *   kebitx-app [path]
  *
@@ -10,11 +12,8 @@
  *
  *   kebitx-app [path] --steps sp --capture out.bmp
  *
- * as on Windows: see win32.c. It draws into a pixmap and copies that to the window,
- * so a capture is what the window shows, and needs no window manager.
- *
- * Text comes from the server's own fonts, which every X server has. There is no
- * system file dialog to ask for on X11, so the window has its own folder browser.
+ * as on Windows: see win32.c. The capture is what the server has on the window, and it
+ * fails if that is not what was drawn.
  */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -24,6 +23,7 @@
 #include <netdb.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,212 +32,44 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
-#include "report.h"
+#include "draw.h"
+#include "ui.h"
 
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
 
-/* ---------- the engine's calls ---------- */
-
-typedef int (*ProgressFn)(const char *, unsigned, unsigned, void *);
-typedef char *(*ReportFn)(const char *, ProgressFn, void *);
-typedef char *(*PlanFn)(const char *);
-typedef char *(*ApplyFn)(const char *, const char *);
-typedef char *(*UndoFn)(const char *);
-typedef char *(*PlacesFn)(void);
-typedef void (*FreeFn)(char *);
-
-typedef enum { JOB_REPORT, JOB_PLAN, JOB_APPLY, JOB_UNDO, JOB_PLACES } JobKind;
-
-typedef struct {
-    JobKind kind;
-    char *path;
-    char *fingerprint;
-} Job;
-
-/* What the engine's thread tells the window, through a pipe. */
-typedef struct {
-    int done;      /* 0: progress, 1: the job's end */
-    JobKind kind;
-    char *text;    /* the stage, or the JSON */
-    unsigned step, total;
-} Note;
-
-/* ---------- what the window shows ---------- */
-
-typedef enum { MODE_MAIN, MODE_BROWSE, MODE_ASK } Mode;
-typedef enum { LIST_NONE, LIST_HOME, LIST_REPORT } ListKind;
-typedef enum { ASK_APPLY, ASK_UNDO } Asking;
-typedef enum { FOCUS_LIST, FOCUS_PATH } Focus;
-
-enum {
-    B_HOME,
-    B_ANALYSE,
-    B_FOLDER,
-    B_FILE,
-    B_PREVIEW,
-    B_APPLY,
-    B_UNDO,
-    B_CANCEL,
-    B_USE,
-    B_BACK,
-    B_YES,
-    B_NO,
-    BUTTON_COUNT
-};
-
-typedef struct {
-    int x, y, w, h;
-} Rect;
-
-typedef struct {
-    char *what, *name, *path;
-} Place;
-
-typedef struct {
-    char *name;
-    int is_dir;
-} Entry;
-
-#define COLOR_BACK 0xf0f0f0u
-#define COLOR_FIELD 0xffffffu
-#define COLOR_TEXT 0x1a1a1au
-#define COLOR_DIM 0x8a8a8au
-#define COLOR_LINE 0xa8a8a8u
-#define COLOR_BUTTON 0xfafafau
-#define COLOR_FOCUS 0x0067c0u
-#define COLOR_SELECT 0x0067c0u
-#define COLOR_ON_SELECT 0xffffffu
-#define COLOR_THUMB 0xb0b0b0u
-
-#define MAX_PATH_TEXT 4096
-
 static struct {
-    /* the connection */
     int fd;
     u8 out[65536];
     size_t out_len;
     u16 seq;
-    u32 next_id;
-    u32 id_base, id_mask;
+    u32 next_id, id_base, id_mask;
     u32 root, visual;
-    u8 depth;
-    u8 min_keycode, max_keycode;
-    u8 screen_mm_wide;
+    u8 depth, min_keycode, max_keycode;
+    int screen_w, screen_h;
     u32 *keysyms;
     int syms_per_code, code_count;
-    u8 queue[256][32];
+    u8 queue[256][32]; /* events that came while waiting for an answer */
     unsigned queue_head, queue_len;
 
-    u32 window, pixmap, gc, font;
-    int font16;
-    int cw, ch, ascent;
-    int w, h;
-    u32 pixmap_w, pixmap_h;
-    u32 atom_protocols, atom_delete, atom_utf8, atom_net_name, atom_clipboard, atom_paste;
+    u32 window, gc, time;
+    u32 atom_protocols, atom_delete, atom_utf8, atom_clipboard, atom_targets, atom_paste;
+    u32 atom_position, atom_status, atom_drop, atom_finished, atom_drop_selection, atom_action_copy, atom_uris;
+    u32 dragger; /* the window something was dropped from */
+    char *copied;
 
-    /* the engine */
-    struct {
-        ReportFn report;
-        PlanFn plan;
-        ApplyFn apply;
-        UndoFn undo;
-        PlacesFn places;
-        FreeFn string_free;
-    } engine;
+    int w, h, drawn_w, drawn_h, exposed;
+    u32 *pixels, *shown; /* the picture, and the one the server has */
+
+    void *engine;
     int notes[2]; /* the pipe from the engine's thread */
-    int busy;
-    JobKind running;
-    volatile int cancel;
-
-    /* what is open */
-    char *path;
-    char *fingerprint;
-    char *backup;
-
-    /* the screen */
-    Mode mode;
-    Asking asking;
-    Focus focus;
-    char edit[MAX_PATH_TEXT];
-    size_t caret;
-    char *header, *summary, *detail;
-    int dirty;
-    Rect buttons[BUTTON_COUNT];
-    int visible[BUTTON_COUNT];
-    Rect path_rect, list_rect, detail_rect;
-
-    /* the list */
-    ListKind list;
-    int has_report;
-    Report current;
-    const char *row_label;
-    Place *places;
-    size_t place_count;
-    char *shortcuts[2];
-    Entry *entries;
-    size_t entry_count;
-    char browse_dir[MAX_PATH_TEXT];
-    int browse_files;
-    long selected, top;
-    u32 last_click_time;
-    long last_click_row;
-
-    const char *capture_to;
-    const char *steps;
-    int exit_code;
-    int running_loop;
+    const char *capture_to, *steps, *with;
+    int exit_code, running;
 } app;
-
-/* ---------- text helpers ---------- */
-
-static char *copy_text(const char *s) {
-    if (!s) return NULL;
-    size_t n = strlen(s) + 1;
-    char *out = malloc(n);
-    if (out) memcpy(out, s, n);
-    return out;
-}
-
-static void replace_text(char **slot, const char *s) {
-    char *copy = copy_text(s);
-    free(*slot);
-    *slot = copy;
-}
-
-/* The next code point of UTF-8 text, as a font can take it. */
-static u32 next_char(const char **text) {
-    const u8 *p = (const u8 *)*text;
-    u32 c = p[0];
-    int more = c < 0x80 ? 0 : c < 0xC0 ? -1 : c < 0xE0 ? 1 : c < 0xF0 ? 2 : c < 0xF8 ? 3 : -1;
-    if (more < 0) {
-        *text += 1;
-        return '?';
-    }
-    if (more > 0) c &= 0x3Fu >> more;
-    for (int i = 1; i <= more; i++) {
-        if ((p[i] & 0xC0) != 0x80) {
-            *text += (size_t)i;
-            return '?';
-        }
-        c = (c << 6) | (p[i] & 0x3Fu);
-    }
-    *text += (size_t)more + 1;
-    return c > 0xFFFF ? '?' : c;
-}
-
-static size_t char_count(const char *text, size_t bytes) {
-    const char *p = text, *end = text + bytes;
-    size_t n = 0;
-    while (p < end && *p) {
-        next_char(&p);
-        n++;
-    }
-    return n;
-}
 
 /* ---------- the connection ---------- */
 
@@ -256,10 +88,15 @@ static void flush_out(void) {
 }
 
 static void put(const void *data, size_t n) {
-    if (n > sizeof(app.out) - app.out_len) flush_out();
-    /* nothing here is larger than the buffer: text goes in short pieces */
-    memcpy(app.out + app.out_len, data, n);
-    app.out_len += n;
+    const u8 *from = data;
+    while (n) {
+        if (app.out_len == sizeof(app.out)) flush_out();
+        size_t room = sizeof(app.out) - app.out_len, take = n < room ? n : room;
+        memcpy(app.out + app.out_len, from, take);
+        app.out_len += take;
+        from += take;
+        n -= take;
+    }
 }
 
 static void put8(u8 v) { put(&v, 1); }
@@ -341,8 +178,7 @@ static int wait_reply(u8 head[32], u8 **extra, size_t *extra_len) {
         }
         if (m[0] == 0) {
             if (get16(m + 2) == app.seq) return 0;
-            /* a font this server does not have: the next one is tried */
-            if (m[1] != 15) say_error(m);
+            say_error(m);
             continue;
         }
         if (app.queue_len < 256) {
@@ -393,7 +229,7 @@ static int open_socket(const char *display, int *number) {
  * there are big-endian: a family, then address, number, name and data, each with
  * its length. An entry with no number fits any display. */
 static size_t find_cookie(int number, u8 cookie[16]) {
-    char path[MAX_PATH_TEXT];
+    char path[4096];
     const char *file = getenv("XAUTHORITY");
     const char *home = getenv("HOME");
     if (file) snprintf(path, sizeof(path), "%s", file);
@@ -483,8 +319,8 @@ static int connect_server(void) {
     }
     const u8 *screen = body + screen_at;
     app.root = get32(screen);
-    u16 width_px = get16(screen + 20);
-    u16 width_mm = get16(screen + 24);
+    app.screen_w = get16(screen + 20);
+    app.screen_h = get16(screen + 22);
     app.visual = get32(screen + 32);
     app.depth = screen[38];
     /* pixels of 0xRRGGBB, as every desktop today */
@@ -493,8 +329,6 @@ static int connect_server(void) {
         free(body);
         return -1;
     }
-    /* how large the text should be: dots per inch, or so */
-    app.screen_mm_wide = width_mm && (long)width_px * 254 / ((long)width_mm * 10) >= 140;
     free(body);
     return 0;
 }
@@ -518,406 +352,241 @@ static u32 intern(const char *name) {
     return wait_reply(reply, NULL, NULL) ? get32(reply + 8) : 0;
 }
 
-/* Opens the first font in the list the server has. */
-static int open_font(void) {
-    static const char *large[] = {"-misc-fixed-medium-r-normal--18-120-100-100-c-90-iso10646-1", "10x20", "9x15"};
-    static const char *normal[] = {"-misc-fixed-medium-r-normal--13-120-75-75-c-70-iso10646-1", "7x13", "fixed"};
-    const char **names = app.screen_mm_wide ? large : normal;
-    for (int round = 0; round < 2; round++) {
-        for (int i = 0; i < 3; i++) {
-            const char *name = names[i];
-            size_t n = strlen(name);
-            u32 id = new_id();
-            request(45, 0, (u16)(3 + (n + 3) / 4)); /* OpenFont */
-            put32(id);
-            put16((u16)n);
-            put16(0);
-            put(name, n);
-            pad4(n);
-            request(47, 0, 2); /* QueryFont: refused if the font was not there */
-            put32(id);
-            u8 head[32];
-            u8 *rest = NULL;
-            size_t rest_len = 0;
-            if (!wait_reply(head, &rest, &rest_len)) continue;
-            /* QueryFont's reply: the widest character's width at 28, in the first
-               32 bytes; then, from 32 on, max-byte1 at 50 and ascent and descent
-               at 52 and 54 */
-            if (rest_len < 24) {
-                free(rest);
-                continue;
-            }
-            app.font = id;
-            app.cw = (int)(int16_t)get16(head + 28);
-            app.font16 = rest[50 - 32] > 0;
-            app.ascent = (int)(int16_t)get16(rest + 52 - 32);
-            app.ch = app.ascent + (int)(int16_t)get16(rest + 54 - 32);
-            if (app.cw <= 0 || app.ch <= 0) {
-                free(rest);
-                continue;
-            }
-            free(rest);
-            return 0;
+/* ---------- fonts: this system's, whichever it has ---------- */
+
+/* The ones that read best first. What matters is that one is found. */
+static const char *const regular_names[] = {"NotoSans-Regular.ttf", "NotoSans[wght].ttf", "NotoSans[wdth,wght].ttf", "AdwaitaSans-Regular.ttf", "Ubuntu-R.ttf", "Ubuntu[wdth,wght].ttf",
+                                            "Roboto-Regular.ttf", "OpenSans-Regular.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf", "Arimo-Regular.ttf", "FreeSans.ttf", NULL};
+static const char *const bold_names[] = {"NotoSans-Bold.ttf", "Ubuntu-B.ttf", "Roboto-Bold.ttf", "OpenSans-Bold.ttf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "Arimo-Bold.ttf", "FreeSansBold.ttf", NULL};
+/* for the characters those do not have */
+static const char *const wide_names[] = {"NotoSansSC-Regular.ttf", "NotoSansSC[wght].ttf", "wqy-microhei.ttc", "wqy-zenhei.ttc", "DroidSansFallbackFull.ttf", "DroidSansFallback.ttf", NULL};
+
+typedef struct {
+    char *regular[16], *bold[16], *wide[16], *any;
+} FontsFound;
+
+static void keep_font(char **found, const char *const *names, const char *name, const char *path) {
+    for (int i = 0; names[i] && i < 16; i++)
+        if (!found[i] && strcmp(names[i], name) == 0) found[i] = strdup(path);
+}
+
+static void look_for_fonts(const char *folder, FontsFound *found, int depth) {
+    DIR *d = depth < 8 ? opendir(folder) : NULL;
+    if (!d) return;
+    for (struct dirent *e; (e = readdir(d));) {
+        char path[4096];
+        if (e->d_name[0] == '.' || (size_t)snprintf(path, sizeof(path), "%s/%s", folder, e->d_name) >= sizeof(path)) continue;
+        struct stat st;
+        if (stat(path, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            look_for_fonts(path, found, depth + 1);
+            continue;
         }
-        names = names == large ? normal : large;
+        size_t n = strlen(e->d_name);
+        if (n < 5 || (strcasecmp(e->d_name + n - 4, ".ttf") != 0 && strcasecmp(e->d_name + n - 4, ".ttc") != 0)) continue;
+        keep_font(found->regular, regular_names, e->d_name, path);
+        keep_font(found->bold, bold_names, e->d_name, path);
+        keep_font(found->wide, wide_names, e->d_name, path);
+        if (!found->any) found->any = strdup(path);
     }
-    return -1;
+    closedir(d);
 }
 
-/* ---------- drawing ---------- */
-
-static void set_colors(u32 fg, u32 bg) {
-    request(56, 0, 5); /* ChangeGC: foreground, background */
-    put32(app.gc);
-    put32((1u << 2) | (1u << 3));
-    put32(fg);
-    put32(bg);
-}
-
-static void fill(Rect r, u32 color) {
-    if (r.w <= 0 || r.h <= 0) return;
-    set_colors(color, color);
-    request(70, 0, 5); /* PolyFillRectangle */
-    put32(app.pixmap);
-    put32(app.gc);
-    put_i16(r.x);
-    put_i16(r.y);
-    put16((u16)r.w);
-    put16((u16)r.h);
-}
-
-static void outline(Rect r, u32 color) {
-    fill((Rect){r.x, r.y, r.w, 1}, color);
-    fill((Rect){r.x, r.y + r.h - 1, r.w, 1}, color);
-    fill((Rect){r.x, r.y, 1, r.h}, color);
-    fill((Rect){r.x + r.w - 1, r.y, 1, r.h}, color);
-}
-
-/* One line of text, cut at `cols` characters. */
-static void text_at(int x, int y, const char *text, size_t bytes, int cols, u32 fg, u32 bg) {
-    if (cols <= 0 || !text) return;
-    if (cols > 255) cols = 255;
-    u16 chars[255];
-    int n = 0;
-    const char *p = text, *end = text + bytes;
-    while (p < end && *p && n < cols) {
-        u32 c = next_char(&p);
-        if (c < 0x20) c = ' ';
-        if (!app.font16 && c > 0xFF) c = '?';
-        chars[n++] = (u16)c;
+static int load_fonts(void) {
+    FontsFound found = {0};
+    const char *named = getenv("KEBITX_FONT"), *home = getenv("HOME");
+    int regular = named && font_add(FACE_REGULAR, named) == 0;
+    char mine[4096];
+    look_for_fonts("/usr/share/fonts", &found, 0);
+    look_for_fonts("/usr/local/share/fonts", &found, 0);
+    look_for_fonts("/run/current-system/sw/share/X11/fonts", &found, 0);
+    if (home && (size_t)snprintf(mine, sizeof(mine), "%s/.local/share/fonts", home) < sizeof(mine)) look_for_fonts(mine, &found, 0);
+    if (home && (size_t)snprintf(mine, sizeof(mine), "%s/.fonts", home) < sizeof(mine)) look_for_fonts(mine, &found, 0);
+    int bold = 0, wide = 0;
+    for (int i = 0; i < 16; i++) {
+        if (!regular && found.regular[i]) regular = font_add(FACE_REGULAR, found.regular[i]) == 0;
     }
-    if (n == 0) return;
-    set_colors(fg, bg);
-    int baseline = y + app.ascent;
-    if (app.font16) {
-        request(77, (u8)n, (u16)(4 + ((size_t)n * 2 + 3) / 4)); /* ImageText16 */
-        put32(app.pixmap);
-        put32(app.gc);
-        put_i16(x);
-        put_i16(baseline);
-        for (int i = 0; i < n; i++) {
-            /* a character of two bytes is high byte first, whatever the byte order */
-            put8((u8)(chars[i] >> 8));
-            put8((u8)chars[i]);
-        }
-        pad4((size_t)n * 2);
-    } else {
-        request(76, (u8)n, (u16)(4 + ((size_t)n + 3) / 4)); /* ImageText8 */
-        put32(app.pixmap);
-        put32(app.gc);
-        put_i16(x);
-        put_i16(baseline);
-        for (int i = 0; i < n; i++) put8((u8)chars[i]);
-        pad4((size_t)n);
+    if (!regular && found.any) regular = font_add(FACE_REGULAR, found.any) == 0;
+    for (int i = 0; i < 16; i++) {
+        if (!bold && found.bold[i]) bold = font_add(FACE_BOLD, found.bold[i]) == 0;
+        if (!wide && found.wide[i]) wide = font_add(FACE_REGULAR, found.wide[i]) == 0;
+        free(found.regular[i]);
+        free(found.bold[i]);
+        free(found.wide[i]);
     }
+    free(found.any);
+    return regular ? 0 : -1;
 }
 
-static void line_at(int x, int y, const char *text, int cols, u32 fg, u32 bg) {
-    if (text) text_at(x, y, text, strlen(text), cols, fg, bg);
+/* ---------- what the window asks of this system ---------- */
+
+static void *symbol(const char *name) { return app.engine ? dlsym(app.engine, name) : NULL; }
+
+typedef struct {
+    void (*work)(void *);
+    void *arg;
+} Task;
+
+static void *run_task(void *arg) {
+    Task task = *(Task *)arg;
+    free(arg);
+    task.work(task.arg);
+    return NULL;
 }
 
-/* Text in the box, wrapped at spaces where it can be, as far as `lines` go. */
-static void wrapped(Rect r, const char *text, int lines, u32 fg, u32 bg) {
-    if (!text) return;
-    int cols = r.w / app.cw;
-    if (cols <= 0) return;
-    const char *p = text;
-    for (int i = 0; i < lines && *p; i++) {
-        const char *q = p, *space = NULL;
-        int n = 0;
-        while (*q && *q != '\n' && n < cols) {
-            const char *at = q;
-            next_char(&q);
-            if (*at == ' ') space = at;
-            n++;
-        }
-        const char *end = *q && *q != '\n' && space ? space : q;
-        text_at(r.x, r.y + i * app.ch, p, (size_t)(end - p), cols, fg, bg);
-        p = end;
-        if (*p == ' ' || *p == '\n') p++;
+static int start(void (*work)(void *), void *arg) {
+    Task *task = malloc(sizeof(Task));
+    if (!task) return -1;
+    *task = (Task){work, arg};
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, run_task, task) != 0) {
+        free(task);
+        return -1;
     }
-}
-
-static const char *button_label(int b) {
-    static const char *labels[BUTTON_COUNT] = {
-        "Home",           "Analyse",        "Open folder...", "Open file...", "Preview repair", "Apply repair...",
-        "Undo repair...", "Cancel",         "Use this folder", "Back",        "Yes",            "No",
-    };
-    return labels[b];
-}
-
-static int button_enabled(int b) {
-    int ready = app.engine.report != NULL && !app.busy;
-    switch (b) {
-    case B_HOME:
-    case B_FOLDER:
-    case B_FILE: return ready;
-    case B_ANALYSE: return ready && app.edit[0] != '\0';
-    case B_PREVIEW: return ready && app.path != NULL;
-    case B_APPLY: return ready && app.fingerprint != NULL;
-    case B_UNDO: return ready && app.backup != NULL;
-    /* an analysis can stop; a repair half done must not */
-    case B_CANCEL: return app.busy && app.running == JOB_REPORT;
-    default: return 1;
-    }
-}
-
-static int button_width(int b) { return (int)strlen(button_label(b)) * app.cw + app.cw * 2; }
-
-static void layout(void) {
-    int gap = app.ch / 2 + 2;
-    int button_h = app.ch + 10;
-    for (int i = 0; i < BUTTON_COUNT; i++) app.visible[i] = 0;
-
-    /* where: home, the path, and the ways to choose one */
-    int y = gap;
-    int browsing = app.mode == MODE_BROWSE;
-    int right = app.w - gap;
-    if (browsing) {
-        app.path_rect = (Rect){0, 0, 0, 0};
-    } else {
-        for (int b = B_FILE; b >= B_ANALYSE; b--) {
-            int w = button_width(b);
-            right -= w;
-            app.buttons[b] = (Rect){right, y, w, button_h};
-            app.visible[b] = 1;
-            right -= gap / 2;
-        }
-        int home_w = button_width(B_HOME);
-        app.buttons[B_HOME] = (Rect){gap, y, home_w, button_h};
-        app.visible[B_HOME] = 1;
-        int px = gap + home_w + gap / 2;
-        app.path_rect = (Rect){px, y, right - px, button_h};
-        y += button_h + gap;
-    }
-
-    /* what it is: the header, and two lines of summary */
-    y += app.ch * 3 + gap;
-
-    /* what is in it, and what to do about it, at the end of the reading */
-    int bottom = app.h - gap - button_h;
-    int detail_h = app.ch * 4 + 8;
-    int list_h = bottom - gap - detail_h - gap - y;
-    if (list_h < app.ch * 3) list_h = app.ch * 3;
-    app.list_rect = (Rect){gap, y, app.w - gap * 2, list_h};
-    app.detail_rect = (Rect){gap, y + list_h + gap, app.w - gap * 2, detail_h};
-
-    int first = B_PREVIEW, last = B_UNDO;
-    if (browsing) {
-        first = app.browse_files ? B_BACK : B_USE;
-        last = B_BACK;
-    } else if (app.mode == MODE_ASK) {
-        first = B_YES;
-        last = B_NO;
-    }
-    int x = gap;
-    for (int b = first; b <= last; b++) {
-        int w = button_width(b);
-        app.buttons[b] = (Rect){x, bottom, w, button_h};
-        app.visible[b] = 1;
-        x += w + gap / 2;
-    }
-    if (app.mode == MODE_MAIN) {
-        int w = button_width(B_CANCEL);
-        app.buttons[B_CANCEL] = (Rect){app.w - gap - w, bottom, w, button_h};
-        app.visible[B_CANCEL] = 1;
-    }
-}
-
-static long row_count(void) {
-    if (app.mode == MODE_BROWSE) return (long)app.entry_count;
-    if (app.list == LIST_HOME) return (long)app.place_count;
-    if (app.list == LIST_REPORT && app.has_report) return (long)app.current.row_count;
+    pthread_detach(thread);
     return 0;
 }
 
-static int row_height(void) { return app.ch + 2; }
-
-static long rows_shown(void) {
-    long n = (app.list_rect.h - row_height() - 2) / row_height();
-    return n > 0 ? n : 1;
+static void post(void *note) {
+    ssize_t n;
+    do {
+        n = write(app.notes[1], &note, sizeof(note));
+    } while (n < 0 && errno == EINTR);
 }
 
-static void keep_selected_shown(void) {
-    if (app.selected < 0) return;
-    if (app.selected < app.top) app.top = app.selected;
-    if (app.selected >= app.top + rows_shown()) app.top = app.selected - rows_shown() + 1;
-}
-
-static void clamp_top(void) {
-    long most = row_count() - rows_shown();
-    if (app.top > most) app.top = most;
-    if (app.top < 0) app.top = 0;
-}
-
-/* The second and third columns of a row. */
-static void row_cells(long i, const char **kind, const char **name, const char **where) {
-    *kind = *name = *where = "";
-    if (app.mode == MODE_BROWSE) {
-        *kind = app.entries[i].is_dir ? "Folder" : "File";
-        *name = app.entries[i].name;
-    } else if (app.list == LIST_HOME) {
-        *kind = app.places[i].what;
-        *name = app.places[i].name;
-        *where = app.places[i].path;
-    } else {
-        *kind = app.current.rows[i].is_problem ? app.row_label : app.current.rows[i].is_dead ? "Does nothing" : "Note";
-        *name = app.current.rows[i].text;
+static int list(const char *folder, void (*each)(void *, const char *, int), void *to) {
+    DIR *d = opendir(folder);
+    if (!d) return -1;
+    for (struct dirent *e; each && (e = readdir(d));) {
+        char full[8192];
+        struct stat st;
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        if ((size_t)snprintf(full, sizeof(full), "%s/%s", folder, e->d_name) >= sizeof(full)) continue;
+        if (stat(full, &st) == 0) each(to, e->d_name, S_ISDIR(st.st_mode));
     }
+    closedir(d);
+    return 0;
 }
 
-static void draw_list(void) {
-    Rect r = app.list_rect;
-    fill(r, COLOR_FIELD);
-    int kind_cols = 19;
-    int kind_w = kind_cols * app.cw;
-    int inner = r.w - 4 - app.cw * 2; /* room for the scroll bar */
-    int has_where = app.mode == MODE_MAIN && app.list == LIST_HOME;
-    int name_w = has_where ? (inner - kind_w) * 2 / 5 : inner - kind_w;
-    int y = r.y + 2;
-
-    fill((Rect){r.x + 1, y - 1, r.w - 2, row_height()}, COLOR_BACK);
-    line_at(r.x + 4, y, "Type", kind_cols, COLOR_TEXT, COLOR_BACK);
-    line_at(r.x + 4 + kind_w, y, has_where ? "Name" : app.mode == MODE_BROWSE ? "Name" : "Finding", name_w / app.cw,
-            COLOR_TEXT, COLOR_BACK);
-    if (has_where) line_at(r.x + 4 + kind_w + name_w, y, "Folder", 10, COLOR_TEXT, COLOR_BACK);
-    y += row_height();
-
-    long total = row_count();
-    long shown = rows_shown();
-    for (long i = app.top; i < total && i < app.top + shown; i++) {
-        const char *kind, *name, *where;
-        row_cells(i, &kind, &name, &where);
-        int chosen = i == app.selected;
-        u32 back = chosen ? COLOR_SELECT : COLOR_FIELD;
-        u32 fore = chosen ? COLOR_ON_SELECT : COLOR_TEXT;
-        if (chosen) fill((Rect){r.x + 1, y, r.w - 2 - app.cw * 2, row_height()}, back);
-        line_at(r.x + 4, y + 1, kind, kind_cols - 1, fore, back);
-        line_at(r.x + 4 + kind_w, y + 1, name, name_w / app.cw - 1, fore, back);
-        if (has_where) line_at(r.x + 4 + kind_w + name_w, y + 1, where, (inner - kind_w - name_w) / app.cw, fore, back);
-        y += row_height();
+/* In the file manager: a file, by the folder it is in. */
+static void show(const char *path) {
+    char folder[4096];
+    struct stat st;
+    snprintf(folder, sizeof(folder), "%s", path);
+    if (stat(folder, &st) == 0 && !S_ISDIR(st.st_mode)) {
+        char *slash = strrchr(folder, '/');
+        if (slash && slash != folder) *slash = '\0';
     }
-
-    /* the scroll bar */
-    if (total > shown) {
-        Rect track = {r.x + r.w - app.cw * 2 - 1, r.y + 1, app.cw * 2, r.h - 2};
-        fill(track, COLOR_BACK);
-        int thumb_h = (int)((long)track.h * shown / total);
-        if (thumb_h < app.ch) thumb_h = app.ch;
-        int thumb_y = track.y + (int)((long)(track.h - thumb_h) * app.top / (total - shown));
-        fill((Rect){track.x + 2, thumb_y, track.w - 4, thumb_h}, COLOR_THUMB);
-    }
-    outline(r, app.focus == FOCUS_LIST ? COLOR_FOCUS : COLOR_LINE);
-}
-
-static void draw_buttons(void) {
-    for (int b = 0; b < BUTTON_COUNT; b++) {
-        if (!app.visible[b]) continue;
-        Rect r = app.buttons[b];
-        int on = button_enabled(b);
-        fill(r, COLOR_BUTTON);
-        outline(r, COLOR_LINE);
-        line_at(r.x + app.cw, r.y + (r.h - app.ch) / 2, button_label(b), 255, on ? COLOR_TEXT : COLOR_DIM, COLOR_BUTTON);
-    }
-}
-
-static void draw_path_box(void) {
-    Rect r = app.path_rect;
-    if (r.w <= 0) return;
-    fill(r, COLOR_FIELD);
-    outline(r, app.focus == FOCUS_PATH ? COLOR_FOCUS : COLOR_LINE);
-    int cols = (r.w - 8) / app.cw;
-    int y = r.y + (r.h - app.ch) / 2;
-    if (app.edit[0] == '\0' && app.focus != FOCUS_PATH) {
-        line_at(r.x + 4, y, "Type or paste the path of a pack, a world, a mod or a mods folder", cols, COLOR_DIM,
-                COLOR_FIELD);
-        return;
-    }
-    /* the end of a long path is what tells it from others, and where the caret is */
-    size_t before = char_count(app.edit, app.caret);
-    size_t skip = before >= (size_t)cols ? before - (size_t)cols + 1 : 0;
-    const char *p = app.edit;
-    for (size_t i = 0; i < skip; i++) next_char(&p);
-    line_at(r.x + 4, y, p, cols, COLOR_TEXT, COLOR_FIELD);
-    if (app.focus == FOCUS_PATH)
-        fill((Rect){r.x + 4 + (int)(before - skip) * app.cw, y, 1, app.ch}, COLOR_TEXT);
-}
-
-static void redraw(void) {
-    if (app.w <= 0 || app.h <= 0) return;
-    if ((u32)app.w != app.pixmap_w || (u32)app.h != app.pixmap_h) {
-        if (app.pixmap) {
-            request(54, 0, 2); /* FreePixmap */
-            put32(app.pixmap);
+    pid_t child = fork();
+    if (child == 0) {
+        /* once more, so that nobody has to wait for it */
+        if (fork() == 0) {
+            execlp("xdg-open", "xdg-open", folder, (char *)NULL);
+            _exit(127);
         }
-        app.pixmap = new_id();
-        request(53, app.depth, 4); /* CreatePixmap */
-        put32(app.pixmap);
-        put32(app.window);
-        put16((u16)app.w);
-        put16((u16)app.h);
-        app.pixmap_w = (u32)app.w;
-        app.pixmap_h = (u32)app.h;
+        _exit(0);
     }
-    layout();
-    clamp_top();
-    fill((Rect){0, 0, app.w, app.h}, COLOR_BACK);
-    draw_buttons();
-    draw_path_box();
-
-    int gap = app.ch / 2 + 2;
-    int y = app.path_rect.w > 0 ? app.path_rect.y + app.path_rect.h + gap : gap;
-    int cols = (app.w - gap * 2) / app.cw;
-    /* the same line twice, a pixel apart: the bold the fixed font does not have */
-    line_at(gap, y, app.header, cols, COLOR_TEXT, COLOR_BACK);
-    line_at(gap + 1, y, app.header, cols, COLOR_TEXT, COLOR_BACK);
-    wrapped((Rect){gap, y + app.ch + 2, app.w - gap * 2, app.ch * 2}, app.summary, 2, COLOR_TEXT, COLOR_BACK);
-
-    draw_list();
-    fill(app.detail_rect, COLOR_FIELD);
-    outline(app.detail_rect, COLOR_LINE);
-    Rect inside = {app.detail_rect.x + 4, app.detail_rect.y + 4, app.detail_rect.w - 8, app.detail_rect.h - 8};
-    wrapped(inside, app.detail, 4, COLOR_TEXT, COLOR_FIELD);
-
-    request(62, 0, 7); /* CopyArea: the finished picture, at once */
-    put32(app.pixmap);
-    put32(app.window);
-    put32(app.gc);
-    put_i16(0);
-    put_i16(0);
-    put_i16(0);
-    put_i16(0);
-    put16((u16)app.w);
-    put16((u16)app.h);
-    app.dirty = 0;
+    if (child > 0) waitpid(child, NULL, 0);
 }
 
-/* The picture as a 32-bit top-down BMP. One colour everywhere means nothing was
- * drawn: that is a failure. */
+static void ask_selection(u32 selection, u32 type, u32 time) {
+    request(24, 0, 6); /* ConvertSelection */
+    put32(app.window);
+    put32(selection);
+    put32(type);
+    put32(app.atom_paste);
+    put32(time);
+}
+
+static void copy(const char *text) {
+    free(app.copied);
+    app.copied = strdup(text);
+    request(22, 0, 4); /* SetSelectionOwner */
+    put32(app.window);
+    put32(app.atom_clipboard);
+    put32(app.time);
+}
+
+static void paste(void) { ask_selection(app.atom_clipboard, app.atom_utf8, app.time); }
+
+static int make_folder(const char *folder) {
+    char path[4096];
+    if ((size_t)snprintf(path, sizeof(path), "%s", folder) >= sizeof(path)) return -1;
+    for (char *p = path + 1; *p; p++) {
+        if (*p != '/') continue;
+        *p = '\0';
+        mkdir(path, 0755);
+        *p = '/';
+    }
+    return mkdir(path, 0755) == 0 || errno == EEXIST ? 0 : -1;
+}
+
+/* ---------- the picture, on the screen ---------- */
+
+static void set_property(u32 name, u32 type, u8 format, const void *data, size_t count) {
+    size_t bytes = count * format / 8;
+    request(18, 0, (u16)(6 + (bytes + 3) / 4)); /* ChangeProperty */
+    put32(app.window);
+    put32(name);
+    put32(type);
+    put8(format);
+    put8(0);
+    put16(0);
+    put32((u32)count);
+    put(data, bytes);
+    pad4(bytes);
+}
+
+/* Some rows of the picture, in as many requests as it takes: one has at most 256 KB. */
+static void send_rows(int from, int to) {
+    int most = (int)((65535u * 4 - 24) / ((size_t)app.w * 4));
+    while (from < to) {
+        int rows = to - from < most ? to - from : most;
+        size_t bytes = (size_t)rows * (size_t)app.w * 4;
+        request(72, 2, (u16)(6 + bytes / 4)); /* PutImage, as pixels */
+        put32(app.window);
+        put32(app.gc);
+        put16((u16)app.w);
+        put16((u16)rows);
+        put_i16(0);
+        put_i16(from);
+        put8(0);
+        put8(app.depth);
+        put16(0);
+        put(app.pixels + (size_t)from * (size_t)app.w, bytes);
+        from += rows;
+    }
+}
+
+/* Draws, and sends the rows that changed; all of them when the server may have lost them. */
+static void present(int all) {
+    size_t count = (size_t)app.w * (size_t)app.h;
+    if (app.drawn_w != app.w || app.drawn_h != app.h) {
+        free(app.pixels);
+        free(app.shown);
+        app.pixels = malloc(count * 4);
+        app.shown = malloc(count * 4);
+        if (!app.pixels || !app.shown) exit(4);
+        app.drawn_w = app.w;
+        app.drawn_h = app.h;
+        all = 1;
+    }
+    ui_draw(app.pixels, app.w, app.h);
+    size_t row = (size_t)app.w * 4;
+    for (int y = 0; y < app.h;) {
+        int end = y;
+        while (end < app.h && (all || memcmp(app.pixels + (size_t)end * (size_t)app.w, app.shown + (size_t)end * (size_t)app.w, row) != 0)) end++;
+        if (end > y) send_rows(y, end);
+        y = end + 1;
+    }
+    memcpy(app.shown, app.pixels, count * 4);
+}
+
+/* What the server has on the window, saved as a picture: it has to be what was drawn. */
 static int save_capture(const char *path) {
-    redraw();
+    present(1);
     request(73, 2, 5); /* GetImage, as pixels */
-    put32(app.pixmap);
+    put32(app.window);
     put_i16(0);
     put_i16(0);
     put16((u16)app.w);
@@ -925,884 +594,250 @@ static int save_capture(const char *path) {
     put32(0xFFFFFFFFu);
     u8 head[32];
     u8 *pixels = NULL;
-    size_t size = 0;
-    if (!wait_reply(head, &pixels, &size)) return -1;
-    size_t need = (size_t)app.w * (size_t)app.h * 4;
-    int ok = -1;
-    if (pixels && size >= need) {
-        int drawn = 0;
-        for (size_t i = 4; i + 3 < need && !drawn; i += 4) {
-            drawn = (get32(pixels + i) & 0xFFFFFFu) != (get32(pixels) & 0xFFFFFFu);
-        }
-        FILE *f = drawn ? fopen(path, "wb") : NULL;
-        if (f) {
-            u8 file[14] = {'B', 'M'};
-            u8 info[40] = {40};
-            u32 total = (u32)(14 + 40 + need), off = 14 + 40, w = (u32)app.w;
-            u32 h = (u32)(-app.h);
-            u16 planes = 1, bits = 32;
-            memcpy(file + 2, &total, 4);
-            memcpy(file + 10, &off, 4);
-            memcpy(info + 4, &w, 4);
-            memcpy(info + 8, &h, 4);
-            memcpy(info + 12, &planes, 2);
-            memcpy(info + 14, &bits, 2);
-            if (fwrite(file, 14, 1, f) == 1 && fwrite(info, 40, 1, f) == 1 && fwrite(pixels, need, 1, f) == 1) ok = 0;
-            fclose(f);
-        }
+    size_t size = 0, count = (size_t)app.w * (size_t)app.h, need = count * 4;
+    if (!wait_reply(head, &pixels, &size) || !pixels || size < need) {
+        free(pixels);
+        return 3;
+    }
+    size_t unlike = 0, drawn = 0;
+    for (size_t i = 0; i < count; i++) {
+        unlike += (get32(pixels + i * 4) & 0xFFFFFFu) != (app.pixels[i] & 0xFFFFFFu);
+        drawn += app.pixels[i] != app.pixels[0];
+    }
+    int result = !drawn ? 3 : unlike ? 6 : 0;
+    if (unlike) fprintf(stderr, "kebitx-app: %zu pixels of the window are not the ones drawn\n", unlike);
+    FILE *f = fopen(path, "wb");
+    if (f) {
+        u8 file[54] = {'B', 'M'};
+        u32 total = (u32)(54 + need), off = 54, w = (u32)app.w, h = (u32)-app.h;
+        memcpy(file + 2, &total, 4);
+        memcpy(file + 10, &off, 4);
+        file[14] = 40;
+        memcpy(file + 18, &w, 4);
+        memcpy(file + 22, &h, 4);
+        file[26] = 1;
+        file[28] = 32;
+        if (fwrite(file, 54, 1, f) != 1 || fwrite(pixels, need, 1, f) != 1) result = 3;
+        if (fclose(f) != 0) result = 3;
+    } else {
+        result = 3;
     }
     free(pixels);
-    return ok;
+    return result;
 }
 
-/* ---------- the engine, on its own thread ---------- */
-
-static void post_note(Note note) {
-    Note *copy = malloc(sizeof(Note));
-    if (!copy) return;
-    *copy = note;
-    ssize_t n;
-    do {
-        n = write(app.notes[1], &copy, sizeof(copy));
-    } while (n < 0 && errno == EINTR);
-}
-
-static int on_progress(const char *stage, unsigned done, unsigned total, void *user) {
-    (void)user;
-    post_note((Note){0, JOB_REPORT, copy_text(stage), done, total});
-    return __atomic_load_n(&app.cancel, __ATOMIC_SEQ_CST);
-}
-
-static void *run_job(void *arg) {
-    Job *job = arg;
-    char *json = NULL;
-    switch (job->kind) {
-    case JOB_REPORT: json = app.engine.report(job->path, on_progress, NULL); break;
-    case JOB_PLAN: json = app.engine.plan(job->path); break;
-    case JOB_APPLY: json = app.engine.apply(job->path, job->fingerprint); break;
-    case JOB_UNDO: json = app.engine.undo(job->path); break;
-    case JOB_PLACES: json = app.engine.places(); break;
-    }
-    post_note((Note){1, job->kind, json, 0, 0});
-    free(job->path);
-    free(job->fingerprint);
-    free(job);
-    return NULL;
-}
-
-static void set_screen(const char *header, const char *summary) {
-    replace_text(&app.header, header);
-    replace_text(&app.summary, summary);
-    app.dirty = 1;
-}
-
-static void forget_list(void) {
-    if (app.has_report) {
-        report_free(&app.current);
-        app.has_report = 0;
-    }
-    app.list = LIST_NONE;
-    app.selected = -1;
-    app.top = 0;
-    replace_text(&app.detail, NULL);
-    app.dirty = 1;
-}
-
-static void start_job(JobKind kind, const char *path, const char *fingerprint, const char *saying) {
-    if (app.busy || !path) return;
-    Job *job = calloc(1, sizeof(Job));
-    if (job) {
-        job->kind = kind;
-        job->path = copy_text(path);
-        job->fingerprint = copy_text(fingerprint);
-    }
-    if (!job || !job->path || (fingerprint && !job->fingerprint)) {
-        if (job) {
-            free(job->path);
-            free(job->fingerprint);
-            free(job);
-        }
-        set_screen("Out of memory", "Nothing was changed.");
-        return;
-    }
-    __atomic_store_n(&app.cancel, 0, __ATOMIC_SEQ_CST);
-    forget_list();
-    set_screen(saying, "");
-    app.busy = 1;
-    app.running = kind;
-    pthread_t thread;
-    if (pthread_create(&thread, NULL, run_job, job) == 0) {
-        pthread_detach(thread);
-    } else {
-        free(job->path);
-        free(job->fingerprint);
-        free(job);
-        app.busy = 0;
-        set_screen("Could not start", "Nothing was changed.");
-    }
-}
-
-/* ---------- what the engine answers ---------- */
-
-static const Report *keep_report(const char *json, const char *row_label) {
-    forget_list();
-    Report r;
-    if (report_parse(json, &r) != 0) return NULL;
-    app.current = r;
-    app.has_report = 1;
-    app.list = LIST_REPORT;
-    app.row_label = row_label;
-    return &app.current;
-}
-
-static void show_analysis(const char *json) {
-    const Report *r = keep_report(json, "Problem");
-    if (!r) {
-        set_screen("The engine could not read that", "Check the path: it must be a folder, or a .jar or .zip file.");
-        replace_text(&app.path, NULL);
-        return;
-    }
-    if (r->nothing) {
-        set_screen(r->kind, r->summary);
-        replace_text(&app.path, NULL);
-        return;
-    }
-    if (r->cancelled) {
-        set_screen("Analysis cancelled", "Nothing was changed.");
-        return;
-    }
-    size_t dead = 0;
-    for (size_t i = 0; i < r->row_count; i++) dead += r->rows[i].is_dead ? 1 : 0;
-    char head[512];
-    if (r->broken == 0) snprintf(head, sizeof(head), "%s: OK: nothing proven broken", r->kind);
-    else if (r->broken == 1) snprintf(head, sizeof(head), "%s: 1 problem", r->kind);
-    else snprintf(head, sizeof(head), "%s: %ld problems", r->kind, r->broken);
-    if (dead) {
-        size_t at = strlen(head);
-        snprintf(head + at, sizeof(head) - at, ", and %zu that do nothing", dead);
-    }
-    set_screen(head, r->summary);
-}
-
-static void show_plan(const char *json) {
-    const Report *r = keep_report(json, "Change");
-    if (!r) {
-        set_screen("The engine could not plan a repair", "Nothing was changed.");
-        return;
-    }
-    if (r->row_count == 0) {
-        set_screen("Nothing to repair", r->summary);
-    } else {
-        char head[96];
-        snprintf(head, sizeof(head), "Repair preview: %zu change%s. Nothing has been written.", r->row_count,
-                 r->row_count == 1 ? "" : "s");
-        replace_text(&app.fingerprint, r->fingerprint);
-        set_screen(head, r->summary);
-    }
-}
-
-static void show_outcome(const char *json, const char *when_unreadable) {
-    const Report *r = keep_report(json, "New problem");
-    if (!r) {
-        set_screen(when_unreadable, "Check the folder: the engine gave no answer.");
-        return;
-    }
-    if (r->kept) replace_text(&app.backup, r->backup);
-    set_screen(r->kind, r->summary);
-}
-
-static void free_places(void) {
-    for (size_t i = 0; i < app.place_count; i++) {
-        free(app.places[i].what);
-        free(app.places[i].name);
-        free(app.places[i].path);
-    }
-    free(app.places);
-    app.places = NULL;
-    app.place_count = 0;
-    for (int i = 0; i < 2; i++) {
-        free(app.shortcuts[i]);
-        app.shortcuts[i] = NULL;
-    }
-}
-
-/* The first screen: what is on this computer, ready to open. */
-static void show_places(const char *json) {
-    free_places();
-    forget_list();
-    Report r;
-    if (report_parse(json, &r) == 0) {
-        app.places = calloc(r.row_count ? r.row_count : 1, sizeof(Place));
-        for (size_t i = 0; app.places && i < r.row_count; i++) {
-            /* what\tname\tpath */
-            char *what = r.rows[i].text;
-            char *name = strchr(what, '\t');
-            char *path = name ? strchr(name + 1, '\t') : NULL;
-            if (!path) continue;
-            *name++ = '\0';
-            *path++ = '\0';
-            if (strcmp(what, "Shortcut") == 0) {
-                int slot = app.shortcuts[0] ? 1 : 0;
-                if (!app.shortcuts[slot]) app.shortcuts[slot] = copy_text(path);
-                continue;
-            }
-            Place place = {copy_text(what), copy_text(name), copy_text(path)};
-            if (place.what && place.name && place.path) {
-                app.places[app.place_count++] = place;
-            } else {
-                free(place.what);
-                free(place.name);
-                free(place.path);
-            }
-        }
-        report_free(&r);
-    }
-    app.list = LIST_HOME;
-    set_screen("Minecraft on this computer",
-               app.place_count
-                   ? "Double-click one to analyse it, or press Enter. For anything else: type or paste a path, or "
-                     "choose a folder or a file."
-                   : "Nothing to check in the game's usual places. Type or paste a path, or choose a folder or a file.");
-}
-
-/* ---------- actions ---------- */
-
-static void set_edit(const char *text) {
-    snprintf(app.edit, sizeof(app.edit), "%s", text ? text : "");
-    app.caret = strlen(app.edit);
-    app.dirty = 1;
-}
-
-static void analyse_again(void) {
-    replace_text(&app.fingerprint, NULL);
-    start_job(JOB_REPORT, app.path, NULL, "Analysing...");
-}
-
-static void open_path(const char *path) {
-    if (app.busy) return;
-    char *copy = copy_text(path);
-    if (!copy) return;
-    free(app.path);
-    app.path = copy;
-    set_edit(path);
-    app.mode = MODE_MAIN;
-    /* another folder's backup is not undone from here: its path stays on the
-       report that gave it, for `kebitx repair --undo` */
-    replace_text(&app.backup, NULL);
-    analyse_again();
-}
-
-/* What is in the path box, without quotes and the spaces around them. The same
- * path again keeps its backup to undo. */
-static void analyse_typed(void) {
-    if (app.busy) return;
-    char text[MAX_PATH_TEXT];
-    snprintf(text, sizeof(text), "%s", app.edit);
-    char *start = text;
-    while (*start == ' ' || *start == '"' || *start == '\'') start++;
-    size_t len = strlen(start);
-    while (len && (start[len - 1] == ' ' || start[len - 1] == '"' || start[len - 1] == '\'')) start[--len] = '\0';
-    if (!len) return;
-    if (app.path && strcmp(start, app.path) == 0) {
-        set_edit(start);
-        analyse_again();
-    } else {
-        open_path(start);
-    }
-}
-
-static void go_home(void) {
-    if (app.busy) return;
-    replace_text(&app.path, NULL);
-    replace_text(&app.fingerprint, NULL);
-    set_edit("");
-    app.mode = MODE_MAIN;
-    start_job(JOB_PLACES, "", NULL, "Looking for Minecraft...");
-}
-
-static void preview_repair(void) {
-    replace_text(&app.fingerprint, NULL);
-    start_job(JOB_PLAN, app.path, NULL, "Planning the repair...");
-}
-
-static void apply_repair(void) {
-    if (!app.fingerprint) return;
-    char *fingerprint = app.fingerprint;
-    app.fingerprint = NULL;
-    start_job(JOB_APPLY, app.path, fingerprint, "Repairing...");
-    free(fingerprint);
-}
-
-static void undo_repair(void) {
-    if (!app.backup) return;
-    char *backup = app.backup;
-    app.backup = NULL;
-    replace_text(&app.fingerprint, NULL);
-    start_job(JOB_UNDO, backup, NULL, "Undoing the repair...");
-    free(backup);
-}
-
-/* The saved screen while a question or the browser is up, to put back. */
-static char *saved_header, *saved_summary;
-static Focus saved_focus;
-
-static void save_screen(void) {
-    replace_text(&saved_header, app.header);
-    replace_text(&saved_summary, app.summary);
-    saved_focus = app.focus;
-}
-
-static void restore_screen(void) {
-    app.mode = MODE_MAIN;
-    set_screen(saved_header, saved_summary);
-    app.focus = saved_focus;
-}
-
-static void ask(Asking what) {
-    if (what == ASK_APPLY ? !app.fingerprint : !app.backup) return;
-    save_screen();
-    app.mode = MODE_ASK;
-    app.asking = what;
-    if (what == ASK_APPLY) {
-        set_screen("Apply the changes in the preview?",
-                   "Every file is backed up first. The folder is analysed again, and the result stays only if it is "
-                   "strictly better.");
-    } else {
-        set_screen("Undo the repair?",
-                   "Every file it changed goes back to how it was before, including any change made to those files "
-                   "since.");
-    }
-}
-
-static void answer(int yes) {
-    Asking what = app.asking;
-    restore_screen();
-    if (!yes) return;
-    if (what == ASK_APPLY) apply_repair();
-    else undo_repair();
-}
-
-/* ---------- the folder browser ---------- */
-
-static void free_entries(void) {
-    for (size_t i = 0; i < app.entry_count; i++) free(app.entries[i].name);
-    free(app.entries);
-    app.entries = NULL;
-    app.entry_count = 0;
-}
-
-static int by_name(const void *a, const void *b) {
-    const Entry *x = a, *y = b;
-    if (x->is_dir != y->is_dir) return y->is_dir - x->is_dir;
-    return strcasecmp(x->name, y->name);
-}
-
-static int ends_with(const char *s, const char *tail) {
-    size_t a = strlen(s), b = strlen(tail);
-    return a >= b && strcasecmp(s + a - b, tail) == 0;
-}
-
-/* The folder's entries: folders, and in a file browser the files that can be opened. */
-static void browse_to(const char *dir) {
-    char real[MAX_PATH_TEXT];
-    if (!realpath(dir, real)) return;
-    DIR *d = opendir(real);
-    if (!d) {
-        replace_text(&app.detail, "That folder cannot be opened.");
-        app.dirty = 1;
-        return;
-    }
-    free_entries();
-    snprintf(app.browse_dir, sizeof(app.browse_dir), "%s", real);
-    size_t room = 0;
-    struct dirent *e;
-    while ((e = readdir(d)) != NULL) {
-        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-        char full[MAX_PATH_TEXT + 256];
-        snprintf(full, sizeof(full), "%s/%s", real, e->d_name);
-        struct stat st;
-        if (stat(full, &st) != 0) continue;
-        int is_dir = S_ISDIR(st.st_mode);
-        /* hidden folders stay out, but the game's own is the one people look for */
-        if (e->d_name[0] == '.' && strcmp(e->d_name, ".minecraft") != 0) continue;
-        if (!is_dir && !(app.browse_files && (ends_with(e->d_name, ".jar") || ends_with(e->d_name, ".zip")))) continue;
-        if (app.entry_count == room) {
-            size_t bigger = room ? room * 2 : 64;
-            Entry *grown = realloc(app.entries, bigger * sizeof(Entry));
-            if (!grown) break;
-            app.entries = grown;
-            room = bigger;
-        }
-        char *name = copy_text(e->d_name);
-        if (!name) break;
-        app.entries[app.entry_count++] = (Entry){name, is_dir};
-    }
-    closedir(d);
-    if (app.entry_count) qsort(app.entries, app.entry_count, sizeof(Entry), by_name);
-    /* room for the way up */
-    if (strcmp(real, "/") != 0) {
-        Entry *grown = realloc(app.entries, (app.entry_count + 1) * sizeof(Entry));
-        char *up = copy_text("..");
-        if (grown && up) {
-            app.entries = grown;
-            memmove(app.entries + 1, app.entries, app.entry_count * sizeof(Entry));
-            app.entries[0] = (Entry){up, 1};
-            app.entry_count++;
-        } else {
-            if (grown) app.entries = grown;
-            free(up);
-        }
-    }
-    app.selected = app.entry_count ? 0 : -1;
-    app.top = 0;
-    set_screen(app.browse_files ? "Choose a mod or a pack" : "Choose a pack, a world or a mods folder", app.browse_dir);
-}
-
-static void open_browser(int files) {
-    if (app.busy) return;
-    save_screen();
-    app.mode = MODE_BROWSE;
-    app.browse_files = files;
-    app.focus = FOCUS_LIST;
-    const char *start = app.browse_dir[0] ? app.browse_dir : app.shortcuts[0] ? app.shortcuts[0] : getenv("HOME");
-    browse_to(start ? start : "/");
-    app.dirty = 1;
-}
-
-static void leave_browser(void) {
-    /* the list under it is still the one from before */
-    long keep_selected = -1;
-    free_entries();
-    restore_screen();
-    app.selected = keep_selected;
-    app.top = 0;
-    app.dirty = 1;
-}
-
-static void browser_activate(long row) {
-    if (row < 0 || (size_t)row >= app.entry_count) return;
-    char full[MAX_PATH_TEXT + 256];
-    snprintf(full, sizeof(full), "%s/%s", app.browse_dir, app.entries[row].name);
-    if (app.entries[row].is_dir) {
-        browse_to(full);
-    } else {
-        free_entries();
-        app.mode = MODE_MAIN;
-        open_path(full);
-    }
-}
-
-static void browser_use_folder(void) {
-    char dir[MAX_PATH_TEXT];
-    snprintf(dir, sizeof(dir), "%s", app.browse_dir);
-    free_entries();
-    app.mode = MODE_MAIN;
-    open_path(dir);
-}
-
-/* ---------- the list ---------- */
-
-static void select_row(long row) {
-    long total = row_count();
-    if (total == 0) return;
-    if (row < 0) row = 0;
-    if (row >= total) row = total - 1;
-    app.selected = row;
-    keep_selected_shown();
-    const char *kind, *name, *where;
-    row_cells(row, &kind, &name, &where);
-    if (app.mode == MODE_BROWSE) {
-        replace_text(&app.detail, NULL);
-    } else {
-        replace_text(&app.detail, app.list == LIST_HOME ? where : name);
-    }
-    app.dirty = 1;
-}
-
-static void activate_row(long row) {
-    if (app.mode == MODE_BROWSE) browser_activate(row);
-    else if (app.list == LIST_HOME && row >= 0 && (size_t)row < app.place_count) open_path(app.places[row].path);
-}
-
-/* ---------- tests: see the top of this file ---------- */
-
+/* Tests: the next step, or the capture when there are none left. */
 static void next_step(void) {
-    if (!app.capture_to) return;
-    while (app.steps && *app.steps) {
-        char step = *app.steps++;
-        if (step == 's') {
-            select_row(0);
-            continue;
-        }
-        if (step == 'p') preview_repair();
-        else if (step == 'a') apply_repair();
-        else if (step == 'u') undo_repair();
-        else continue;
-        if (app.busy) return; /* it comes back here when it is done */
-    }
-    app.exit_code = save_capture(app.capture_to) == 0 ? 0 : 3;
-    app.running_loop = 0;
-}
-
-/* ---------- input ---------- */
-
-static void press(int b) {
-    if (!app.visible[b] || !button_enabled(b)) return;
-    switch (b) {
-    case B_HOME: go_home(); break;
-    case B_ANALYSE: analyse_typed(); break;
-    case B_FOLDER: open_browser(0); break;
-    case B_FILE: open_browser(1); break;
-    case B_PREVIEW: preview_repair(); break;
-    case B_APPLY: ask(ASK_APPLY); break;
-    case B_UNDO: ask(ASK_UNDO); break;
-    case B_CANCEL:
-        __atomic_store_n(&app.cancel, 1, __ATOMIC_SEQ_CST);
-        set_screen("Cancelling...", "");
-        break;
-    case B_USE: browser_use_folder(); break;
-    case B_BACK: leave_browser(); break;
-    case B_YES: answer(1); break;
-    case B_NO: answer(0); break;
-    }
-    app.dirty = 1;
-}
-
-static int inside(Rect r, int x, int y) { return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h; }
-
-static void on_button(const u8 *e) {
-    int button = e[1];
-    int x = (int16_t)get16(e + 24), y = (int16_t)get16(e + 26);
-    u32 time = get32(e + 4);
-    if (button == 4 || button == 5) {
-        if (inside(app.list_rect, x, y)) {
-            app.top += button == 4 ? -3 : 3;
-            clamp_top();
-            app.dirty = 1;
-        }
-        return;
-    }
-    if (button == 2 && inside(app.path_rect, x, y)) {
-        /* the middle button pastes the current selection, as everywhere on X */
-        app.focus = FOCUS_PATH;
-        request(24, 0, 6); /* ConvertSelection: PRIMARY (atom 1) */
-        put32(app.window);
-        put32(1);
-        put32(app.atom_utf8);
-        put32(app.atom_paste);
-        put32(time);
-        return;
-    }
-    if (button != 1) return;
-    for (int b = 0; b < BUTTON_COUNT; b++) {
-        if (app.visible[b] && inside(app.buttons[b], x, y)) {
-            press(b);
+    while (app.capture_to && !ui_busy()) {
+        if (!app.steps || !*app.steps) {
+            app.exit_code = save_capture(app.capture_to);
+            app.running = 0;
             return;
         }
-    }
-    if (inside(app.path_rect, x, y)) {
-        app.focus = FOCUS_PATH;
-        app.caret = strlen(app.edit);
-        app.dirty = 1;
-        return;
-    }
-    if (inside(app.list_rect, x, y)) {
-        app.focus = FOCUS_LIST;
-        app.dirty = 1;
-        Rect r = app.list_rect;
-        if (x >= r.x + r.w - app.cw * 2 - 1 && row_count() > rows_shown()) {
-            /* the scroll bar: a page towards the click */
-            long at = (long)(y - r.y) * row_count() / r.h;
-            app.top += at < app.top ? -rows_shown() : rows_shown();
-            clamp_top();
-            return;
-        }
-        int first_row_y = r.y + 2 + row_height();
-        if (y < first_row_y) return;
-        long row = app.top + (y - first_row_y) / row_height();
-        if (row >= row_count()) return;
-        int twice = row == app.last_click_row && time - app.last_click_time < 450;
-        app.last_click_row = row;
-        app.last_click_time = time;
-        select_row(row);
-        if (twice) {
-            app.last_click_row = -1;
-            activate_row(row);
-        }
+        present(0);
+        ui_step(*app.steps++, app.with);
     }
 }
 
-static void edit_insert(const char *text, size_t n) {
-    size_t have = strlen(app.edit);
-    if (have + n >= sizeof(app.edit)) return;
-    memmove(app.edit + app.caret + n, app.edit + app.caret, have - app.caret + 1);
-    memcpy(app.edit + app.caret, text, n);
-    app.caret += n;
-    app.dirty = 1;
-}
+/* ---------- what people do ---------- */
 
-static size_t put_utf8(char *to, u32 c) {
-    if (c < 0x80) {
-        to[0] = (char)c;
-        return 1;
-    }
-    if (c < 0x800) {
-        to[0] = (char)(0xC0 | (c >> 6));
-        to[1] = (char)(0x80 | (c & 0x3F));
-        return 2;
-    }
-    to[0] = (char)(0xE0 | (c >> 12));
-    to[1] = (char)(0x80 | ((c >> 6) & 0x3F));
-    to[2] = (char)(0x80 | (c & 0x3F));
-    return 3;
-}
-
-static size_t char_before(size_t at) {
-    while (at > 0) {
-        at--;
-        if (((u8)app.edit[at] & 0xC0) != 0x80) break;
-    }
-    return at;
-}
-
-static size_t char_after(size_t at) {
-    if (!app.edit[at]) return at;
-    at++;
-    while (((u8)app.edit[at] & 0xC0) == 0x80) at++;
-    return at;
-}
-
-enum {
-    KEY_BACKSPACE = 0xFF08,
-    KEY_TAB = 0xFF09,
-    KEY_RETURN = 0xFF0D,
-    KEY_ESCAPE = 0xFF1B,
-    KEY_HOME = 0xFF50,
-    KEY_LEFT = 0xFF51,
-    KEY_UP = 0xFF52,
-    KEY_RIGHT = 0xFF53,
-    KEY_DOWN = 0xFF54,
-    KEY_PAGE_UP = 0xFF55,
-    KEY_PAGE_DOWN = 0xFF56,
-    KEY_END = 0xFF57,
-    KEY_PAD_ENTER = 0xFF8D,
-    KEY_F5 = 0xFFC2,
-    KEY_DELETE = 0xFFFF
-};
-
-static u32 keysym_of(u8 code, int shift) {
+static u32 keysym_of(u8 code, int column) {
     if (!app.keysyms || code < app.min_keycode) return 0;
     long row = (long)code - app.min_keycode;
-    if (row >= app.code_count) return 0;
-    u32 plain = app.keysyms[row * app.syms_per_code];
-    u32 shifted = app.syms_per_code > 1 ? app.keysyms[row * app.syms_per_code + 1] : 0;
-    if (shift && shifted) return shifted;
-    return plain;
+    if (row >= app.code_count || column >= app.syms_per_code) return 0;
+    return app.keysyms[row * app.syms_per_code + column];
 }
 
 static void on_key(const u8 *e) {
+    static const struct {
+        u32 sym;
+        int key;
+    } keys[] = {{0xFF08, KEY_BACK},  {0xFF09, KEY_TAB},     {0xFF0D, KEY_ENTER},     {0xFF8D, KEY_ENTER}, {0xFF1B, KEY_ESCAPE}, {0xFF50, KEY_HOME}, {0xFF51, KEY_LEFT},
+                {0xFF52, KEY_UP},    {0xFF53, KEY_RIGHT},   {0xFF54, KEY_DOWN},      {0xFF55, KEY_PAGE_UP}, {0xFF56, KEY_PAGE_DOWN}, {0xFF57, KEY_END}, {0xFFC2, KEY_F5},
+                {0xFFFF, KEY_DELETE}};
     u16 state = get16(e + 28);
-    int shift = state & 1, control = state & 4;
-    u32 sym = keysym_of(e[1], shift);
+    int shift = state & 1, lock = (state & 2) != 0, control = (state & 4) != 0;
+    /* Shift, and the level of AltGr, where the keyboard has one */
+    int level = state & 0x80 ? 4 : 0;
+    u32 plain = keysym_of(e[1], level), sym = plain, upper = keysym_of(e[1], level + 1);
+    if (shift && upper) sym = upper;
+    if (lock && plain >= 'a' && plain <= 'z') sym = shift ? plain : plain - 32;
     if (!sym) return;
-
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        if (keys[i].sym != sym) continue;
+        ui_key(keys[i].key, 0, control, shift);
+        return;
+    }
     if (control) {
-        u32 lower = sym >= 'A' && sym <= 'Z' ? sym + 32 : sym;
-        if (lower == 'o' && app.mode == MODE_MAIN) press(shift ? B_FILE : B_FOLDER);
-        else if (lower == 'l' && app.mode == MODE_MAIN) {
-            app.focus = FOCUS_PATH;
-            app.caret = strlen(app.edit);
-            app.dirty = 1;
-        } else if (lower == 'v' && app.focus == FOCUS_PATH) {
-            request(24, 0, 6); /* ConvertSelection: CLIPBOARD */
-            put32(app.window);
-            put32(app.atom_clipboard);
-            put32(app.atom_utf8);
-            put32(app.atom_paste);
-            put32(get32(e + 4));
-        }
+        if (plain >= 'a' && plain <= 'z') ui_key(KEY_LETTER, (char)plain, 1, shift);
         return;
     }
-    if (app.mode == MODE_ASK) {
-        if (sym == KEY_RETURN || sym == 'y') answer(1);
-        else if (sym == KEY_ESCAPE || sym == 'n') answer(0);
-        return;
+    /* Latin-1 symbols are their character; others say it */
+    u32 c = sym >= 0x01000000u ? sym & 0x00FFFFFFu : sym;
+    if (!((c >= 0x20 && c < 0x7F) || (c >= 0xA0 && c <= 0xFF) || (sym >= 0x01000100u && c < 0x110000))) return;
+    char utf8[4];
+    size_t n = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+    static const u8 lead[] = {0, 0, 0xC0, 0xE0, 0xF0};
+    for (size_t i = n - 1; i > 0; i--) {
+        utf8[i] = (char)(0x80 | (c & 0x3F));
+        c >>= 6;
     }
-    if (sym == KEY_ESCAPE) {
-        if (app.mode == MODE_BROWSE) leave_browser();
-        else press(B_CANCEL);
-        return;
-    }
-    if (sym == KEY_F5 && app.mode == MODE_MAIN) {
-        press(B_ANALYSE);
-        return;
-    }
-    if (sym == KEY_TAB && app.mode == MODE_MAIN) {
-        app.focus = app.focus == FOCUS_LIST ? FOCUS_PATH : FOCUS_LIST;
-        app.dirty = 1;
-        return;
-    }
-
-    if (app.focus == FOCUS_PATH && app.mode == MODE_MAIN) {
-        switch (sym) {
-        case KEY_RETURN:
-        case KEY_PAD_ENTER: analyse_typed(); return;
-        case KEY_BACKSPACE:
-            if (app.caret) {
-                size_t from = char_before(app.caret);
-                memmove(app.edit + from, app.edit + app.caret, strlen(app.edit + app.caret) + 1);
-                app.caret = from;
-            }
-            break;
-        case KEY_DELETE:
-            if (app.edit[app.caret]) {
-                size_t to = char_after(app.caret);
-                memmove(app.edit + app.caret, app.edit + to, strlen(app.edit + to) + 1);
-            }
-            break;
-        case KEY_LEFT: app.caret = char_before(app.caret); break;
-        case KEY_RIGHT: app.caret = char_after(app.caret); break;
-        case KEY_HOME: app.caret = 0; break;
-        case KEY_END: app.caret = strlen(app.edit); break;
-        default: {
-            /* a character: Latin-1 keysyms are their code point, others say it */
-            u32 c = sym >= 0x01000000u ? sym & 0x00FFFFFFu : sym;
-            if ((c >= 0x20 && c < 0x7F) || (c >= 0xA0 && c < 0x10000 && sym < 0xFD00)) {
-                char utf8[4];
-                edit_insert(utf8, put_utf8(utf8, c));
-            }
-        }
-        }
-        app.dirty = 1;
-        return;
-    }
-
-    switch (sym) {
-    case KEY_UP: select_row(app.selected - 1); break;
-    case KEY_DOWN: select_row(app.selected + 1); break;
-    case KEY_PAGE_UP: select_row(app.selected - rows_shown()); break;
-    case KEY_PAGE_DOWN: select_row(app.selected + rows_shown()); break;
-    case KEY_HOME: select_row(0); break;
-    case KEY_END: select_row(row_count() - 1); break;
-    case KEY_RETURN:
-    case KEY_PAD_ENTER: activate_row(app.selected); break;
-    case KEY_BACKSPACE:
-        if (app.mode == MODE_BROWSE && strcmp(app.browse_dir, "/") != 0) browser_activate(0);
-        break;
-    default: break;
-    }
+    utf8[0] = (char)(lead[n] | c);
+    ui_text(utf8, n);
 }
 
-/* What was pasted: the server has put it in a property of the window. */
-static void on_selection(const u8 *e) {
-    u32 property = get32(e + 20);
-    if (property == 0) return; /* nobody has anything to paste */
-    request(20, 1, 6); /* GetProperty, deleting it */
-    put32(app.window);
-    put32(property);
+static void send_event(u32 to, const u8 event[32]) {
+    request(25, 0, 11); /* SendEvent */
+    put32(to);
     put32(0);
-    put32(0);
-    put32(MAX_PATH_TEXT / 4);
-    u8 head[32];
-    u8 *data = NULL;
-    size_t size = 0;
-    if (!wait_reply(head, &data, &size)) return;
-    size_t n = get32(head + 16);
-    if (head[1] == 8 && data && n <= size) {
-        for (size_t i = 0; i < n; i++) {
-            if (data[i] == '\n' || data[i] == '\r') n = i;
-        }
-        edit_insert((char *)data, n);
+    put(event, 32);
+}
+
+static void set_u32(u8 *at, u32 v) { memcpy(at, &v, 4); }
+
+/* A message to another window, as dragging and dropping goes. */
+static void tell(u32 to, u32 type, u32 a, u32 b, u32 c, u32 d, u32 e) {
+    u8 m[32] = {33, 32};
+    set_u32(m + 4, to);
+    set_u32(m + 8, type);
+    set_u32(m + 12, a);
+    set_u32(m + 16, b);
+    set_u32(m + 20, c);
+    set_u32(m + 24, d);
+    set_u32(m + 28, e);
+    send_event(to, m);
+}
+
+/* Another program wants what was copied here. */
+static void on_wanted(const u8 *e) {
+    u32 owner = get32(e + 12), selection = get32(e + 16), target = get32(e + 20), property = get32(e + 24);
+    if (!property) property = target;
+    int given = 0;
+    size_t n = app.copied ? strlen(app.copied) : 0;
+    u32 mine = app.window;
+    app.window = owner; /* the property is on the window that asks */
+    if (target == app.atom_targets) {
+        u32 all[2] = {app.atom_targets, app.atom_utf8};
+        set_property(property, 4, 32, all, 2);
+        given = 1;
+    } else if (target == app.atom_utf8 && app.copied && n < 200000) {
+        set_property(property, target, 8, app.copied, n);
+        given = 1;
     }
-    free(data);
+    app.window = mine;
+    u8 answer[32] = {31};
+    memcpy(answer + 4, e + 4, 4); /* the time */
+    set_u32(answer + 8, owner);
+    set_u32(answer + 12, selection);
+    set_u32(answer + 16, target);
+    set_u32(answer + 20, given ? property : 0);
+    send_event(owner, answer);
+}
+
+static int hex(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
+
+/* The first file of a list of addresses: file:///home/me/My%20pack */
+static void open_dropped(const char *data, size_t n) {
+    static const char start[] = "file://";
+    size_t i = sizeof(start) - 1, at = 0;
+    if (n < i || memcmp(data, start, i) != 0) return;
+    while (i < n && data[i] != '/') i++; /* the name of this computer, if it is said */
+    char path[4096];
+    for (; i < n && data[i] != '\r' && data[i] != '\n' && data[i] && at + 1 < sizeof(path); i++) {
+        int high = data[i] == '%' && i + 2 < n ? hex(data[i + 1]) : -1, low = high >= 0 ? hex(data[i + 2]) : -1;
+        if (low >= 0) {
+            path[at++] = (char)(high * 16 + low);
+            i += 2;
+        } else {
+            path[at++] = data[i];
+        }
+    }
+    path[at] = '\0';
+    if (at > 1) ui_open(path);
+}
+
+/* What was pasted or dropped: the server has put it in a property of the window. */
+static void on_selection(const u8 *e) {
+    u32 selection = get32(e + 12), property = get32(e + 20);
+    int dropped = selection == app.atom_drop_selection;
+    if (property) {
+        request(20, 1, 6); /* GetProperty, deleting it */
+        put32(app.window);
+        put32(property);
+        put32(0);
+        put32(0);
+        put32(16384);
+        u8 head[32];
+        u8 *data = NULL;
+        size_t size = 0;
+        if (wait_reply(head, &data, &size) && head[1] == 8 && data && get32(head + 16) <= size) {
+            if (dropped) open_dropped((char *)data, get32(head + 16));
+            else ui_text((char *)data, get32(head + 16));
+        }
+        free(data);
+    }
+    if (dropped) tell(app.dragger, app.atom_finished, app.window, property ? 1 : 0, property ? app.atom_action_copy : 0, 0, 0);
+}
+
+static void on_message(const u8 *e) {
+    u32 type = get32(e + 8), a = get32(e + 12);
+    if (type == app.atom_protocols && a == app.atom_delete) {
+        if (ui_close()) app.running = 0;
+    } else if (type == app.atom_position) {
+        /* whatever is over this window can be dropped anywhere on it */
+        tell(a, app.atom_status, app.window, 1, 0, 0, app.atom_action_copy);
+    } else if (type == app.atom_drop) {
+        app.dragger = a;
+        ask_selection(app.atom_drop_selection, app.atom_uris, get32(e + 20));
+    }
 }
 
 static void on_event(const u8 *e) {
+    int x = (int16_t)get16(e + 24), y = (int16_t)get16(e + 26);
     switch (e[0] & 0x7F) {
     case 0: say_error(e); break;
-    case 2: on_key(e); break;
-    case 4: on_button(e); break;
-    case 12: app.dirty = 1; break; /* Expose */
-    case 22:                       /* ConfigureNotify */
+    case 2:
+        app.time = get32(e + 4);
+        on_key(e);
+        break;
+    case 4:
+        app.time = get32(e + 4);
+        if (e[1] == 1) ui_mouse_down(x, y, app.time);
+        else if (e[1] == 4 || e[1] == 5) ui_wheel(x, y, e[1] == 4 ? -1 : 1);
+        else if (e[1] == 2) ask_selection(1, app.atom_utf8, app.time); /* the middle button pastes what is selected */
+        break;
+    case 6: ui_mouse_move(x, y); break;
+    case 12: app.exposed = 1; break;
+    case 22: /* ConfigureNotify */
         if (get32(e + 8) == app.window) {
             int w = get16(e + 20), h = get16(e + 22);
-            if (w != app.w || h != app.h) {
+            if (w > 0 && h > 0 && (w != app.w || h != app.h)) {
                 app.w = w;
                 app.h = h;
-                app.dirty = 1;
+                app.exposed = 1;
             }
         }
         break;
+    case 30: on_wanted(e); break;
     case 31: on_selection(e); break;
-    case 33: /* ClientMessage: the window manager asks to close */
-        if (get32(e + 8) == app.atom_protocols && get32(e + 12) == app.atom_delete) {
-            /* a repair cut short would leave files half changed */
-            if (app.busy && (app.running == JOB_APPLY || app.running == JOB_UNDO)) {
-                set_screen("A repair is running", "It will finish in a moment.");
-            } else {
-                app.running_loop = 0;
-            }
-        }
-        break;
+    case 33: on_message(e); break;
     default: break;
     }
-}
-
-static void on_note(Note *note) {
-    if (!note->done) {
-        if (app.busy && app.running == JOB_REPORT && note->text) {
-            char line[512];
-            snprintf(line, sizeof(line), "Step %u of %u: %s", note->step + 1, note->total, note->text);
-            replace_text(&app.summary, line);
-            app.dirty = 1;
-        }
-        free(note->text);
-        free(note);
-        return;
-    }
-    char *json = note->text;
-    JobKind kind = note->kind;
-    free(note);
-    app.busy = 0;
-    switch (kind) {
-    case JOB_REPORT: show_analysis(json); break;
-    case JOB_PLAN: show_plan(json); break;
-    case JOB_APPLY: show_outcome(json, "The repair gave no answer"); break;
-    case JOB_UNDO: show_outcome(json, "The undo gave no answer"); break;
-    case JOB_PLACES: show_places(json); break;
-    }
-    if (json) app.engine.string_free(json);
-    app.dirty = 1;
-    next_step();
 }
 
 /* ---------- start ---------- */
 
-static int load_engine(void) {
-    char path[MAX_PATH_TEXT];
+static void *load_engine(void) {
+    char path[4096];
     ssize_t n = readlink("/proc/self/exe", path, sizeof(path) - 32);
-    if (n <= 0) return -1;
+    if (n <= 0) return NULL;
     path[n] = '\0';
     char *slash = strrchr(path, '/');
-    if (!slash) return -1;
+    if (!slash) return NULL;
     strcpy(slash + 1, "libkebitx_ffi.so");
     void *engine = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    if (!engine) {
-        fprintf(stderr, "kebitx-app: %s\n", dlerror());
-        return -1;
-    }
-    /* POSIX gives every symbol the same pointer type */
-    ReportFn report = (ReportFn)dlsym(engine, "kebitx_report_with_progress");
-    app.engine.plan = (PlanFn)dlsym(engine, "kebitx_repair_plan");
-    app.engine.apply = (ApplyFn)dlsym(engine, "kebitx_repair_apply");
-    app.engine.undo = (UndoFn)dlsym(engine, "kebitx_repair_undo");
-    app.engine.places = (PlacesFn)dlsym(engine, "kebitx_places");
-    app.engine.string_free = (FreeFn)dlsym(engine, "kebitx_string_free");
-    if (!report || !app.engine.plan || !app.engine.apply || !app.engine.undo || !app.engine.places ||
-        !app.engine.string_free)
-        return -1;
-    app.engine.report = report;
-    return 0;
+    if (!engine) fprintf(stderr, "kebitx-app: %s\n", dlerror());
+    return engine;
 }
 
 static void read_keyboard(void) {
@@ -1821,16 +856,51 @@ static void read_keyboard(void) {
         free(data);
         return;
     }
-    free(app.keysyms);
     app.keysyms = (u32 *)(void *)data; /* from malloc: fit for any type */
 }
 
-static void make_window(void) {
-    app.w = app.cw * 110;
-    app.h = app.ch * 40;
+/* How large things are drawn, from the text size the desktop asks for: `Xft.dpi: 144`. */
+static float desktop_scale(void) {
+    request(20, 0, 6); /* GetProperty: RESOURCE_MANAGER (23) of the root */
+    put32(app.root);
+    put32(23);
+    put32(0);
+    put32(0);
+    put32(16384);
+    u8 head[32];
+    u8 *data = NULL;
+    size_t size = 0;
+    float scale = 1;
+    if (wait_reply(head, &data, &size) && data && head[1] == 8) {
+        static const char wanted[] = "Xft.dpi:";
+        size_t n = get32(head + 16), word = sizeof(wanted) - 1;
+        for (size_t i = 0; n <= size && i + word < n; i++) {
+            if ((i && data[i - 1] != '\n') || memcmp(data + i, wanted, word) != 0) continue;
+            char number[16] = "";
+            for (size_t k = 0; k + 1 < sizeof(number) && i + word + k < n && data[i + word + k] != '\n'; k++) number[k] = (char)data[i + word + k];
+            float dpi = (float)atof(number);
+            if (dpi >= 72 && dpi <= 400) scale = dpi / 96;
+        }
+    }
+    free(data);
+    return scale;
+}
+
+static const u8 logo[] = {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc23-extensions"
+#embed "logo96.bgra"
+#pragma clang diagnostic pop
+};
+
+static void make_window(float scale) {
+    app.w = (int)(1224 * scale);
+    app.h = (int)(801 * scale);
+    if (app.w > app.screen_w) app.w = app.screen_w;
+    if (app.h > app.screen_h) app.h = app.screen_h;
     app.window = new_id();
-    /* KeyPress, ButtonPress, Exposure, StructureNotify */
-    u32 events = (1u << 0) | (1u << 2) | (1u << 15) | (1u << 17);
+    /* keys, buttons, the pointer's way, what has to be drawn again, and the window's size */
+    u32 events = (1u << 0) | (1u << 2) | (1u << 6) | (1u << 15) | (1u << 17);
     request(1, 0, 10); /* CreateWindow, with the screen's own depth and visual */
     put32(app.window);
     put32(app.root);
@@ -1842,113 +912,129 @@ static void make_window(void) {
     put16(1); /* InputOutput */
     put32(0);
     put32((1u << 1) | (1u << 11)); /* background pixel, event mask */
-    put32(COLOR_BACK);
+    put32(0x08070e);
     put32(events);
-
     app.gc = new_id();
-    request(55, 0, 6); /* CreateGC */
+    request(55, 0, 5); /* CreateGC */
     put32(app.gc);
     put32(app.window);
-    put32((1u << 14) | (1u << 16)); /* the font, and no events about copies */
-    put32(app.font);
+    put32(1u << 16); /* no events about copies */
     put32(0);
 
-    static const char title[] = "Kebitx";
-    size_t n = strlen(title);
-    request(18, 0, (u16)(6 + (n + 3) / 4)); /* ChangeProperty: WM_NAME (39), STRING (31) */
-    put32(app.window);
-    put32(39);
-    put32(31);
-    put8(8);
-    put8(0);
-    put16(0);
-    put32((u32)n);
-    put(title, n);
-    pad4(n);
-    request(18, 0, (u16)(6 + (n + 3) / 4)); /* and as the newer desktops read it */
-    put32(app.window);
-    put32(app.atom_net_name);
-    put32(app.atom_utf8);
-    put8(8);
-    put8(0);
-    put16(0);
-    put32((u32)n);
-    put(title, n);
-    pad4(n);
-    request(18, 0, 7); /* WM_PROTOCOLS: tell me when closed, do not just cut me off */
-    put32(app.window);
-    put32(app.atom_protocols);
-    put32(4); /* ATOM */
-    put8(32);
-    put8(0);
-    put16(0);
-    put32(1);
-    put32(app.atom_delete);
+    set_property(39, 31, 8, "Kebitx", 6);                                /* WM_NAME, STRING */
+    set_property(intern("_NET_WM_NAME"), app.atom_utf8, 8, "Kebitx", 6); /* as the newer desktops read it */
+    set_property(67, 31, 8, "kebitx-app\0Kebitx\0", 18);                  /* WM_CLASS */
+    set_property(app.atom_protocols, 4, 32, &app.atom_delete, 1);        /* tell when closed, do not just cut off */
+    u32 version = 5;
+    set_property(intern("XdndAware"), 4, 32, &version, 1);
+    u32 size[18] = {16, 0, 0, 0, 0, (u32)(1020 * scale), (u32)(680 * scale)}; /* the least it can be */
+    if (size[5] > (u32)app.w) size[5] = (u32)app.w;
+    if (size[6] > (u32)app.h) size[6] = (u32)app.h;
+    set_property(40, 41, 32, size, 18); /* WM_NORMAL_HINTS */
+    static u32 icon[2 + 96 * 96] = {96, 96};
+    if (sizeof(logo) == 96 * 96 * 4) {
+        memcpy(icon + 2, logo, sizeof(logo));
+        for (size_t i = 2; i < 2 + 96 * 96; i++) icon[i] |= 0xFF000000u;
+        set_property(intern("_NET_WM_ICON"), 6, 32, icon, 2 + 96 * 96);
+    }
+}
+
+/* "es_MX.UTF-8" -> "es" */
+static const char *language(void) {
+    static char code[8];
+    const char *names[] = {"LC_ALL", "LC_MESSAGES", "LANG"};
+    for (int i = 0; i < 3; i++) {
+        const char *v = getenv(names[i]);
+        if (!v || !*v) continue;
+        snprintf(code, sizeof(code), "%.*s", (int)strcspn(v, "_.@"), v);
+        return strcmp(code, "C") == 0 || strcmp(code, "POSIX") == 0 ? "en" : code;
+    }
+    return "en";
 }
 
 int main(int argc, char **argv) {
-    const char *start_path = NULL;
+    const char *path = NULL, *forced_language = NULL, *forced_theme = NULL;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--capture") == 0 && i + 1 < argc) app.capture_to = argv[++i];
         else if (strcmp(argv[i], "--steps") == 0 && i + 1 < argc) app.steps = argv[++i];
-        else start_path = argv[i];
+        else if (strcmp(argv[i], "--package-to") == 0 && i + 1 < argc) app.with = argv[++i];
+        else if (strcmp(argv[i], "--lang") == 0 && i + 1 < argc) forced_language = argv[++i];
+        else if (strcmp(argv[i], "--theme") == 0 && i + 1 < argc) forced_theme = argv[++i];
+        else path = argv[i];
     }
     if (connect_server() != 0) {
         fprintf(stderr, "kebitx-app: no X server to talk to (is DISPLAY set?)\n");
         return 4;
     }
+    if (load_fonts() != 0) {
+        fprintf(stderr, "kebitx-app: no TrueType font found: install one (DejaVu, Noto, Liberation), or name it in KEBITX_FONT\n");
+        return 5;
+    }
     app.atom_protocols = intern("WM_PROTOCOLS");
     app.atom_delete = intern("WM_DELETE_WINDOW");
     app.atom_utf8 = intern("UTF8_STRING");
-    app.atom_net_name = intern("_NET_WM_NAME");
     app.atom_clipboard = intern("CLIPBOARD");
+    app.atom_targets = intern("TARGETS");
     app.atom_paste = intern("KEBITX_PASTE");
-    if (open_font() != 0) {
-        fprintf(stderr, "kebitx-app: the X server has no usable font\n");
-        return 4;
-    }
+    app.atom_position = intern("XdndPosition");
+    app.atom_status = intern("XdndStatus");
+    app.atom_drop = intern("XdndDrop");
+    app.atom_finished = intern("XdndFinished");
+    app.atom_drop_selection = intern("XdndSelection");
+    app.atom_action_copy = intern("XdndActionCopy");
+    app.atom_uris = intern("text/uri-list");
     read_keyboard();
-    make_window();
+    float scale = app.capture_to ? 1 : desktop_scale();
+    make_window(scale);
     if (pipe2(app.notes, O_CLOEXEC) != 0) return 4;
+    signal(SIGPIPE, SIG_IGN);
 
-    app.selected = -1;
-    app.last_click_row = -1;
-    app.running_loop = 1;
-    int engine = load_engine();
-    if (engine != 0) {
-        if (app.capture_to) return 2;
-        set_screen("The engine is missing", "A current libkebitx_ffi.so must be next to this program.");
-    }
+    const char *home = getenv("HOME"), *config = getenv("XDG_CONFIG_HOME");
+    static char settings[4096];
+    if (config && *config) snprintf(settings, sizeof(settings), "%s/kebitx", config);
+    else if (home) snprintf(settings, sizeof(settings), "%s/.config/kebitx", home);
+    app.engine = load_engine();
+    const System system = {symbol, start, post, list, show, copy, paste, home ? home : "/", settings[0] && !app.capture_to ? settings : NULL, make_folder};
+    app.running = 1;
+    app.exposed = 1;
+    if (ui_start(&system, language(), scale) != 0 && app.capture_to) return 2;
+    ui_force(forced_language, forced_theme);
     request(8, 0, 2); /* MapWindow */
     put32(app.window);
-    app.dirty = 1;
+    ui_open(path);
+    next_step();
 
-    if (engine == 0) {
-        if (start_path) open_path(start_path);
-        else go_home();
-    }
-
-    while (app.running_loop) {
-        while (app.queue_len && app.running_loop) {
+    while (app.running) {
+        while (app.queue_len && app.running) {
             u8 e[32];
             memcpy(e, app.queue[app.queue_head], 32);
             app.queue_head = (app.queue_head + 1) % 256;
             app.queue_len--;
             on_event(e);
         }
-        if (!app.running_loop) break;
-        if (app.dirty) redraw();
+        if (ui_closing()) break;
+        if (!app.running) break;
+        if (app.exposed || ui_dirty()) {
+            int all = app.exposed;
+            app.exposed = 0;
+            present(all);
+        }
         flush_out();
         struct pollfd fds[2] = {{app.fd, POLLIN, 0}, {app.notes[0], POLLIN, 0}};
-        if (poll(fds, 2, -1) < 0) {
+        int ready = poll(fds, 2, ui_busy() ? 60 : -1);
+        if (ready < 0) {
             if (errno == EINTR) continue;
             return 4;
         }
+        if (ready == 0) ui_tick();
         if (fds[1].revents & POLLIN) {
-            Note *note = NULL;
-            if (read(app.notes[0], &note, sizeof(note)) == (ssize_t)sizeof(note) && note) on_note(note);
+            void *note = NULL;
+            if (read(app.notes[0], &note, sizeof(note)) == (ssize_t)sizeof(note) && note) {
+                ui_note(note);
+                next_step();
+            }
         }
-        if (app.running_loop && (fds[0].revents & (POLLIN | POLLHUP))) {
+        if (app.running && (fds[0].revents & (POLLIN | POLLHUP))) {
             u8 m[32];
             read_all(m, 32);
             if (m[0] == 1) {

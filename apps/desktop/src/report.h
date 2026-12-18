@@ -24,11 +24,15 @@ typedef struct {
     char *backup;      /* a repair kept: where to undo it from */
     char *package;     /* the extension this packs into, if it does */
     char *details;     /* more of a world, one per line */
-    char *package_file; /* a package made */
+    char *package_file; /* a package made, or the folder of a world converted */
     int kept;          /* a repair: it stayed */
     int cancelled;     /* an analysis stopped before its end */
     int nothing;       /* no pack, world or mods here: no verdict on anything */
     int inspect;       /* a world whose saved data can be read */
+    int compare;       /* it can be compared with an earlier version */
+    int compared;      /* the notes are what changed since one */
+    char *targets;     /* an add-on project: what it can be built into */
+    int convert;       /* it can be converted to the other edition */
     int world_view;    /* the notes are what a world has saved */
 } Report;
 

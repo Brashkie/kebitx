@@ -82,6 +82,28 @@ char *kebitx_world(const char *path, kebitx_progress progress, void *user);
  * when it worked. A report's "package" ("mcpack" or "mcworld") says the extension. */
 char *kebitx_package(const char *path, const char *out);
 
+/* What converting a world to the other edition, or a Java pack or mod to Bedrock, would do: a
+ * report with the question in "kind" and, for a Java world, the Bedrock worlds it can start from
+ * as notes, "World\tname\tpath", the best first. "nothing" when it cannot be done: "summary"
+ * says why. Writes nothing. A report's "convert" says that something can be converted. */
+char *kebitx_convert_plan(const char *path);
+
+/* Converts it, to a new folder among the other game's own; what it comes from is only read. base is
+ * one of the worlds of the plan for a Java world, and NULL otherwise. A report as kebitx_world's,
+ * of what did not go over whole, with the new folder as "package_file". Cancelled, nothing new
+ * is left. */
+char *kebitx_convert(const char *path, const char *base, kebitx_progress progress, void *user);
+
+/* Compares a pack or a world with an earlier version of itself: a report with "world_view" and
+ * "compared", whose notes are "what\tname\t", and "kept" when nothing that worked fails now. Only
+ * reads. A report's "compare" says that it can be done. */
+char *kebitx_compare(const char *path, const char *before, kebitx_progress progress, void *user);
+
+/* Builds an add-on project (a folder with kebitx.json) into one of the "targets" of its report:
+ * a report, with "package_file" when it worked. It runs the project's own programs, which its
+ * report lists in "details": ask before. NULL for a target there is not. */
+char *kebitx_build(const char *path, const char *target);
+
 /* The language of what is said from now on, for the whole process, by its code:
  * "es", "pt-BR", ... Returns 1, or 0 with nothing changed if there is no such
  * language. English until it is chosen. */

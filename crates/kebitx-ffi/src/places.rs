@@ -61,7 +61,7 @@ fn readable(name: &str) -> Option<String> {
     (!out.is_empty() && !out.starts_with("pack.")).then(|| out.to_string())
 }
 
-fn world_name(world: &Path) -> String {
+pub(crate) fn world_name(world: &Path) -> String {
     read_limited(&world.join("levelname.txt"), NAME_MAX_BYTES)
         .ok()
         .and_then(|bytes| readable(&String::from_utf8_lossy(&bytes)))

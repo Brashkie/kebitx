@@ -89,8 +89,8 @@ Download the archive for your system from the
 | macOS Apple Silicon | `kebitx-<version>-aarch64-apple-darwin.tar.gz` |
 | macOS Intel | `kebitx-<version>-x86_64-apple-darwin.tar.gz` |
 
-The Windows archive also has `kebitx-app.exe`, the desktop app. Keep it next to `kebitx_ffi.dll`, and
-nothing needs installing.
+The Windows archive also has `kebitx-app.exe`, the desktop app, and the Linux ones that are not static,
+`kebitx-app`. Keep it next to `kebitx_ffi.dll` or `libkebitx_ffi.so`, and nothing needs installing.
 
 Every release has a `SHA256SUMS` file to verify the downloads.
 
@@ -138,7 +138,7 @@ verdict that needs the game says so instead of guessing.
 | `kebitx migrate <java pack, .jar or .zip> [--out <dir>] [--all]` | Java → Bedrock: report, then convert what is proven | 0 clean result |
 | `kebitx world <Bedrock or Java world> [--all]` | What a world has saved: chunks, blocks, entities, block entities, players, size. Never writes | |
 | `kebitx convert <Bedrock world> --to <new folder> [--all] [--strict] [--only-proven] [--no-entities] [--no-block-entities] [--config <file>]` | A Bedrock world as a new Java world, read back block by block. Never writes over anything | |
-| `kebitx convert <Java world> --to <new folder> --template <new Bedrock world> [--all] [--strict]` | A Java world's terrain as a new Bedrock world, read back part by part. Opened in the game | |
+| `kebitx convert <Java world> --to <new folder> --template <new Bedrock world> [--all] [--strict] [--no-entities] [--no-block-entities] [--config <file>]` | A Java world as a new Bedrock world, read back whole. Opened in the game | |
 | `kebitx blocks [--all] [--pairs] [--states] [--world <folder>] [--table <file>] [--save <file>]` | Which block of one edition is which of the other, from both installed games, with its evidence; and how far their states are known | |
 | `kebitx catalog [--list stems\|flipbooks\|tiles\|sounds]` | What the installed game provides, as Kebitx sees it | |
 | `kebitx --version`, `kebitx --help` | Version and usage | |
@@ -749,7 +749,7 @@ as the specification allows; 41 of Bedrock's own textures needed one or the othe
 the game's PNGs, those 41 included, it gives the same RGBA pixels as javax.imageio, the JDK's
 own decoder.
 
-`cargo test --workspace` shows 322 green (in the pure and the native build) (plus the Zig consumer's own `zig build test`), among them the core's fixture tests, the repair tests, the migration tests and the builder's
+`cargo test --workspace` shows 345 green (in the pure and the native build) (plus the Zig consumer's own `zig build test`), among them the core's fixture tests, the repair tests, the migration tests and the builder's
 end-to-end tests (a real filter program, every export target, the safety rule). Fixture tests use an **empty** vanilla
 catalog, or a fake install built from `fixtures/fake_install`, so their verdict does not
 depend on which Minecraft is installed on the machine. That is also why `horse_pack_broken` is
@@ -909,14 +909,25 @@ what is above y 127 in the nether, where Bedrock's ends, is counted and not writ
 reader and compared with what was meant. On a Java 26.3 world of 26 million blocks without air: 88.38 %
 proven, 10.08 % resting on less (blocks no Bedrock world showed yet, and rules seen on other blocks),
 1.52 % with a property lost, 103 blocks left as air, in 5 s and none wrong. Converted back to Java, every
-block came back as the same block, except those the report said were lost. What blocks hold, entities and biomes are
-not converted yet. The converted world
-opened in Bedrock with no error, with its terrain as it was in Java.
+block came back as the same block, except those the report said were lost. Biomes are the
+template's. The converted terrain opened in Bedrock with no error, as it was in Java.
+
+What blocks hold and entities go to Bedrock as Bedrock worlds save them. The learned table keeps which
+block entity each block carries, the fields it always has, and which parts of its definition each kind of
+entity has on (`cow` and `cow_adult`): kinds and counts, and never a place, a name or a text somebody
+wrote. A field Java says nothing of takes the value worlds have there; a block entity that needs something
+with no proof (a vault's configuration) is left out whole and counted. An item is paired by the games' own
+loot tables and texts, or by its block; an animal's variant is written if the game's definition of that
+animal has Java's very word (`cold`, `moody`). A young one no world showed takes the part the game defines
+for it. Not carried: health, armour, enchantments, wear, a sheep's colour, a villager's level and trades;
+the report says how many entities are not all they were. Every block entity and entity is read back and
+compared whole. On that Java world: 155 block entities and 498 entities, all as meant, in 6 s. Opened in
+Bedrock, its animals, a dungeon with its chest and its spawner, and its water were as in Java.
 
 ## Desktop app
 
-An early desktop app for Windows comes in the Windows archive of each release, and lives in
-`apps/desktop`. It is C on Win32, with no toolkit and no
+The desktop app for Windows and Linux comes in the archives of each release, and lives in
+`apps/desktop`. On Windows it is C on Win32, with no toolkit and no
 third-party library: 390 KB, plus the engine. It shows the same findings as `kebitx analyze`, with
 its progress and a Cancel button.
 
@@ -936,6 +947,24 @@ puts everything on the clipboard, to paste anywhere, **Show folder** opens it in
 **Package** makes a pack a `.mcpack` and a world a `.mcworld`, one file ready to open in the game, and
 **Inspect world** shows what a world has saved.
 
+**Convert** makes a copy of a world for the other edition, as `kebitx convert` does. It asks first, and
+the copy goes straight into the other game's worlds, always in a folder of its own; the world it comes
+from is only read. From Java it asks which Bedrock world to start from: a new one, made by the game and
+entered once. When it ends it says how much is proven, and lists what did not go over whole. Cancelled,
+or with the window closed half way, nothing of the copy is left. Both games have to be installed.
+
+On a Java resource pack or mod, **Convert** does what `kebitx migrate` does: the Bedrock pack goes to the
+game's packs in development, always as a new one, and is analysed at once. The list says, by kind of file,
+what converted, what needs adapting and what has to be rebuilt; a row's details have the reasons, the common
+ones in your language and the rest in English.
+
+**Compare** says what changed in a pack or a world since a copy from before: what worked and fails now, what
+was fixed, and what was added or removed. **Build** is for a folder with `kebitx.json` (see
+[Building an add-on](#building-an-add-on)): it checks the add-on and puts it in the game, or in a file to
+share. If the project runs programs of its own, they are shown first, and it asks.
+
+Only the buttons that do something now are there, and the one that usually comes next is first, in colour.
+
 It speaks English, Spanish, Portuguese, French, German, Russian and Chinese, findings included. It
 starts in your system's language, and the choice stays. The window has a dark and a light theme, or
 follows the system's, and every look is drawn on Windows' real controls, so the keyboard and screen
@@ -951,9 +980,12 @@ Keys: Ctrl+O a folder, Ctrl+Shift+O a file, Ctrl+L the path, Ctrl+F the filter, 
 analyse again, Esc to cancel or to clear the filter, Ctrl+C on a row to copy it, Alt+Home for the first
 screen.
 
-On Linux, `apps/desktop/src/x11.c` is a simpler version with no library but libc: it speaks the X11
-protocol itself, and has its own folder browser, but neither this look nor the languages. It has not
-run on a real desktop yet: CI runs it under Xvfb, and it is not in the release archives.
+**On Linux** the app looks and does the same, and comes in the x64 and ARM64 archives: put `kebitx-app` and
+`libkebitx_ffi.so` in one folder and run it. It needs no library but libc: it speaks the X11 protocol
+itself (and runs under Wayland through XWayland), draws the whole window, and reads the system's own
+TrueType fonts; `KEBITX_FONT` names one if none is found. Its settings are in `~/.config/kebitx`. Bedrock is not
+made for Linux: what needs the game's files asks for `KEBITX_BEDROCK_DIR` (see [Platforms](#platforms)).
+CI runs it on a real X server with no screen; nobody has told of it on a desktop yet.
 
 It repairs with the same rules as the CLI, with the safe fixes only (wrong case in a Bedrock pack or
 world, duplicate jars in a mods folder): a preview that writes nothing, a backup, a second analysis
@@ -970,7 +1002,7 @@ cp ../../target/release/kebitx_ffi.dll zig-out/bin/
 zig-out/bin/kebitx-app.exe
 ```
 
-Linux, macOS and Android come next: see Phase 8 in [ROADMAP.md](ROADMAP.md).
+macOS and Android come next: see Phase 8 in [ROADMAP.md](ROADMAP.md).
 
 ## Platforms
 

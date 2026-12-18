@@ -17,11 +17,11 @@ use crate::beings::{BeingsReport, EntityTable};
 use crate::blocks::{BlockTable, Verdict};
 use crate::held::{Held, HeldReport};
 use crate::states::{BlockState, Kind, StateTable};
+use crate::whole::{Go, Stage};
 use kebitx_core::codec::{crc32, deflate, zlib_compress};
 use kebitx_core::nbt::{write_compound_big, Nbt};
 use kebitx_core::par::par_map;
 use kebitx_world::bedrock::{scan, Layer};
-use kebitx_world::java::for_each_section;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -586,6 +586,27 @@ pub struct Converted {
     pub bytes: u64,
 }
 
+impl Converted {
+    /// Whether what was written is what is read: every block, block entity and entity.
+    pub fn reads_back(&self) -> bool {
+        self.wrong == 0
+            && self.missing_sections == 0
+            && self.held_read_back == self.held.written.values().sum::<u64>()
+            && self.beings_read_back == self.beings.written.values().sum::<u64>()
+    }
+
+    /// Whether anything is not there, not as it was, or rests on less than proof.
+    pub fn lost_anything(&self) -> bool {
+        self.likely + self.partial + self.no_pair > 0
+            || !self.dropped.is_empty()
+            || !self.water_not_held.is_empty()
+            || !self.inside_lost.is_empty()
+            || self.held.lost_anything()
+            || self.held.inferred_type + self.held.items_likely > 0
+            || self.beings.lost_anything()
+    }
+}
+
 /// Why a conversion did not happen, or did not finish.
 #[derive(Debug)]
 pub enum ConvertError {
@@ -598,13 +619,27 @@ pub enum ConvertError {
     /// The world could not be read.
     Read(String),
     /// A file or folder could not be written.
-    Write { path: PathBuf, error: String },
+    Write {
+        path: PathBuf,
+        error: String,
+    },
     /// What was written could not be read back.
     ReadBack(String),
+    /// One of the games is not on this computer, or not where it is looked for.
+    NoBedrockGame,
+    NoJavaGame,
+    /// The Java game does not say the number its worlds have.
+    NoVersion(String),
+    /// From Java, a world made by Bedrock is needed.
+    NoTemplate,
+    /// No pack.mcmeta and no mod metadata.
+    NotJavaPack(PathBuf),
+    /// It was told to stop.
+    Cancelled,
 }
 
 impl ConvertError {
-    fn write(path: &Path, error: &std::io::Error) -> Self {
+    pub(crate) fn write(path: &Path, error: &std::io::Error) -> Self {
         ConvertError::Write {
             path: path.to_path_buf(),
             error: error.to_string(),
@@ -630,6 +665,21 @@ impl std::fmt::Display for ConvertError {
             ConvertError::Read(why) => write!(f, "reading the world: {why}"),
             ConvertError::Write { path, error } => write!(f, "{}: {error}", path.display()),
             ConvertError::ReadBack(why) => write!(f, "reading it back: {why}"),
+            ConvertError::NoBedrockGame => write!(
+                f,
+                "Bedrock's own files are needed: the game is not installed, or set KEBITX_BEDROCK_DIR"
+            ),
+            ConvertError::NoJavaGame => write!(
+                f,
+                "Java's own files are needed: the game is not installed, or set KEBITX_JAVA_DIR"
+            ),
+            ConvertError::NoVersion(id) => write!(f, "{id}: it does not say its world version"),
+            ConvertError::NoTemplate => write!(
+                f,
+                "from Java, a template is needed: a new world made by Bedrock itself"
+            ),
+            ConvertError::NotJavaPack(p) => write!(f, "{}: not a Java pack or mod", p.display()),
+            ConvertError::Cancelled => write!(f, "cancelled"),
         }
     }
 }
@@ -768,6 +818,7 @@ pub fn convert(
     info: &WorldInfo,
     tables: &Tables,
     options: &ConvertOptions,
+    go: Go,
 ) -> Result<Converted, ConvertError> {
     let (table, states, water_proven) = (tables.blocks, tables.states, tables.water_proven);
     let (held, beings) = (&tables.held, tables.entities);
@@ -783,9 +834,9 @@ pub fn convert(
     // what blocks hold and entities are few: kept until every block is known
     let mut block_entities: Vec<(i32, Nbt)> = Vec::new();
     let mut actors: Vec<(i32, Nbt)> = Vec::new();
-    scan(
+    let whole = scan(
         source,
-        &mut |_, _| true,
+        &mut |done, total| go(Stage::Reading, done, total),
         &mut |dim, x, y, z, layer: &Layer| {
             if dimension_of(dim).is_none() {
                 out.other_dimensions += 1;
@@ -904,6 +955,9 @@ pub fn convert(
         &mut |dim, entity| actors.push((dim, entity.clone())),
     )
     .map_err(ConvertError::Read)?;
+    if !whole {
+        return Err(ConvertError::Cancelled);
+    }
 
     // ---- what the blocks hold, on the Java block written in their place
     let mut held_by: BTreeMap<i32, HeldByRegion> = BTreeMap::new();
@@ -1046,6 +1100,9 @@ pub fn convert(
     }
 
     // ---- the files
+    if !go(Stage::Writing, 0, by_dimension.len()) {
+        return Err(ConvertError::Cancelled);
+    }
     std::fs::create_dir_all(to).map_err(|e| ConvertError::write(to, &e))?;
     let level = to.join("level.dat");
     std::fs::write(&level, level_dat(info)).map_err(|e| ConvertError::write(&level, &e))?;
@@ -1054,7 +1111,11 @@ pub fn convert(
     let settings = shared.join("world_gen_settings.dat");
     std::fs::write(&settings, world_gen_settings(info))
         .map_err(|e| ConvertError::write(&settings, &e))?;
-    for (dim, regions) in &mut by_dimension {
+    let dimensions = by_dimension.len();
+    for (done, (dim, regions)) in by_dimension.iter_mut().enumerate() {
+        if !go(Stage::Writing, done, dimensions) {
+            return Err(ConvertError::Cancelled);
+        }
         let Some((folder, height)) = dimension_of(*dim) else {
             continue;
         };
@@ -1127,12 +1188,7 @@ pub fn convert(
 
     // ---- read back with the reader, and compare block by block
     let mut seen = 0u64;
-    for_each_section(to, &mut |dim,
-                               x,
-                               y,
-                               z,
-                               palette: &[String],
-                               indices: &[u16]| {
+    let mut compare = |dim: i32, x: i32, y: i32, z: i32, palette: &[String], indices: &[u16]| {
         let expected = by_dimension
             .get(&dim)
             .and_then(|r| r.get(&(x >> 5, z >> 5)))
@@ -1155,13 +1211,27 @@ pub fn convert(
                 out.wrong += 1;
             }
         }
-    })
+    };
+    let mut stopped = false;
+    kebitx_world::java::scan(
+        to,
+        &mut |done, total| {
+            stopped = !go(Stage::Checking, done, total);
+            !stopped
+        },
+        &mut compare,
+        &mut |_, _, _| {},
+        None,
+    )
     .map_err(ConvertError::ReadBack)?;
+    if stopped {
+        return Err(ConvertError::Cancelled);
+    }
     out.missing_sections = out.sections.saturating_sub(seen);
     // what blocks hold, read back by the reader everyone uses
-    let back = kebitx_world::inspect(to, &mut |_, _| true)
+    let back = kebitx_world::inspect(to, &mut |done, total| go(Stage::Checking, done, total))
         .map_err(ConvertError::ReadBack)?
-        .ok_or_else(|| ConvertError::ReadBack("stopped".to_string()))?;
+        .ok_or(ConvertError::Cancelled)?;
     out.held_read_back = back.block_entities.values().sum();
     out.beings_read_back = back.entities.values().sum();
     Ok(out)
@@ -1172,6 +1242,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::blocks::{build, Side};
     use crate::states::{proofs_from, BedrockPiece, GameProofs, JavaPiece, JavaProps, Key};
+    use kebitx_world::java::for_each_section;
 
     pub(crate) fn table_with(ids: &[(&str, &str)]) -> BlockTable {
         let side = |list: Vec<&str>| {

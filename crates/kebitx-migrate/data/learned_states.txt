@@ -4568,4 +4568,143 @@ bwet	tube_coral_wall_fan	2850	2850
 bwet	waxed_copper_grate	16	36553
 bwet	waxed_oxidized_cut_copper_stairs	737	18503
 bwet	wooden_door	10	338
+bitem	bed
+bitem	beetroot
+bitem	brewing_stand
+bitem	cauldron
+bitem	chain
+bitem	flower_pot
+bitem	frame
+bitem	hopper
+bitem	kelp
+bitem	nether_wart
+bitem	wheat
+bholds	bamboo_hanging_sign	HangingSign	1	BackText=10=,BlockEntityVersion=3=0,FrontText=10=,IsWaxed=1=0
+bholds	barrel	Barrel	1091	Findable=1=0,Items=9=
+bholds	beacon	Beacon	2	BlockEntityVersion=3=0,primary=3=3,secondary=3=0
+bholds	bed	Bed	1080	color=1=0
+bholds	bee_nest	Beehive	212	ShouldSpawnBees=1=0
+bholds	bell	Bell	23	Direction=3=0,Ringing=1=0,Ticks=3=0
+bholds	blast_furnace	BlastFurnace	27	BurnDuration=2=0,BurnTime=2=0,CookTime=2=0,Items=9=,StoredXPInt=3=0
+bholds	brewing_stand	BrewingStand	21	CookTime=2=0,FuelAmount=2=0,FuelTotal=2=0,Items=9=
+bholds	campfire	Campfire	39	ItemTime1=3=0,ItemTime2=3=0,ItemTime3=3=0,ItemTime4=3=0
+bholds	cauldron	Cauldron	22	Items=9=,PotionId=2=-1,PotionType=2=-1
+bholds	chest	Chest	5019	Findable=1=0,Items=9=
+bholds	crafter	Crafter	1	BlockEntityVersion=3=0,Items=9=,disabled_slots=2=0
+bholds	creaking_heart	CreakingHeart	44	Cooldown=3=0
+bholds	decorated_pot	DecoratedPot	2739	animation=1=0,item=10=
+bholds	dispenser	Dispenser	2158	Items=9=
+bholds	dragon_head	Skull	11	DoingAnimation=1=0,MouthTickCount=3=0,Rotation=5=0,SkullType=1=5
+bholds	dropper	Dropper	1	BlockEntityVersion=3=0,Items=9=
+bholds	end_gateway	EndGateway	3	Age=3=0,EndGatewayBadPosChecked=1=1,ExitPortal=9=
+bholds	end_portal	EndPortal	29	BlockEntityVersion=3=0
+bholds	ender_chest	EnderChest	16	Findable=1=0,Items=9=
+bholds	flower_pot	FlowerPot	594	
+bholds	frame	ItemFrame	203	
+bholds	furnace	Furnace	35	BurnDuration=2=0,BurnTime=2=0,CookTime=2=0,Items=9=,StoredXPInt=3=0
+bholds	hopper	Hopper	718	Items=9=,TransferCooldown=3=0
+bholds	jukebox	Jukebox	1	BlockEntityVersion=3=0
+bholds	lectern	Lectern	37	
+bholds	mob_spawner	MobSpawner	1837	Delay=2=20,DisplayEntityHeight=5=1.8,DisplayEntityScale=5=1,DisplayEntityWidth=5=0.8,EntityIdentifier=8=*,MaxNearbyEntities=2=6,MaxSpawnDelay=2=800,MinSpawnDelay=2=200,RequiredPlayerRange=2=16,SpawnCount=2=4,SpawnRange=2=4
+bholds	noteblock	Music	2	BlockEntityVersion=3=0,note=1=0
+bholds	piston	PistonArm	131	AttachedBlocks=9=,BlockEntityVersion=3=0,BreakBlocks=9=,LastProgress=5=0,NewState=1=0,Progress=5=0,State=1=0,Sticky=1=0,isMovable=1=1
+bholds	powered_comparator	Comparator	8	OutputSignal=3=0
+bholds	sculk_catalyst	SculkCatalyst	1137	
+bholds	sculk_sensor	SculkSensor	4463	VibrationListener=10=
+bholds	sculk_shrieker	SculkShrieker	509	VibrationListener=10=
+bholds	skeleton_skull	Skull	20	DoingAnimation=1=0,MouthTickCount=3=0,Rotation=5=315,SkullType=1=0
+bholds	smoker	Smoker	6	BurnDuration=2=0,BurnTime=2=0,CookTime=2=0,Items=9=,StoredXPInt=3=0
+bholds	soul_campfire	Campfire	2	BlockEntityVersion=3=0,ItemTime1=3=0,ItemTime2=3=0,ItemTime3=3=0,ItemTime4=3=0
+bholds	spore_blossom	SporeBlossom	724	
+bholds	spruce_wall_sign	Sign	2	BackText=10=,BlockEntityVersion=3=0,FrontText=10=,IsWaxed=1=0
+bholds	standing_banner	Banner	4	Base=3=0,BlockEntityVersion=3=0,Type=3=1
+bholds	sticky_piston	PistonArm	25	AttachedBlocks=9=,BreakBlocks=9=,LastProgress=5=0,NewState=1=0,Progress=5=0,State=1=0,Sticky=1=1,isMovable=1=1
+bholds	suspicious_gravel	BrushableBlock	901	LootTable=8=*,LootTableSeed=3=0,brush_count=3=0,brush_direction=1=6,type=8=minecraft:suspicious_gravel
+bholds	suspicious_sand	BrushableBlock	370	LootTable=8=*,LootTableSeed=3=0,brush_count=3=0,brush_direction=1=6,isMovable=1=1,type=8=minecraft:suspicious_sand
+bholds	trial_spawner	TrialSpawner	987	cooldown_end_at=4=0,current_mobs=9=,next_mob_spawns_at=4=0,normal_config=8=*,ominous_config=8=*,registered_players=9=,required_player_range=3=14
+bholds	undyed_shulker_box	ShulkerBox	2	BlockEntityVersion=3=0,Findable=1=0,Items=9=,facing=1=1
+bholds	unpowered_comparator	Comparator	24	OutputSignal=3=0
+bholds	vault	Vault	1161	config=10=,data=10=
+bholds	wall_banner	Banner	328	Base=3=13,Type=3=0
+bholds	wall_sign	Sign	4	BackText=10=,FrontText=10=,IsWaxed=1=0
+bholds	white_shulker_box	ShulkerBox	6	BlockEntityVersion=3=0,Findable=1=0,Items=9=,facing=1=3
+being	allay	19	19	minecraft:allay=19,pickup_item=19	Air=2=300,Armor=9=,Attributes=9=,ChestItems=9=,LeasherID=4=-1,Mainhand=9=,Motion=9=,Offhand=9=,OwnerNew=4=-1,Persistent=1=1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,hasSetCanPickupItems=1=1
+being	armadillo	12	12	minecraft:adult=12,minecraft:adult_unrolled=12,minecraft:armadillo=12,minecraft:unrolled=12	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OnGround=1=1,OwnerNew=4=-1,Persistent=1=1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,entries=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	armor_stand	4	4	minecraft:armor_stand=4	Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=
+being	arrow	121	0	minecraft:arrow=121,minecraft:hard_arrow=109,minecraft:mob_arrow=4,minecraft:pillager_arrow=2,minecraft:player_arrow=54	CollisionPos=9=,Motion=9=,OwnerID=4=-1,OwnerNew=4=-1,Rotation=9=,StuckToBlockPos=9=,Tags=9=,TargetID=4=-1,definitions=9=,mobEffects=9=
+being	bee	88	0	abort_shelter_detection=13,bee_adult=88,default_sound=1,find_hive=4,has_nectar=1,look_for_food=71,minecraft:bee=88,return_to_home=13,shelter_detection=75,track_attacker=88	Armor=9=,Attributes=9=,HomePos=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	bee|baby	7	0	abort_shelter_detection=1,bee_baby=7,find_hive=1,look_for_food=4,minecraft:bee=7,return_to_home=2,shelter_detection=6,track_attacker=7	
+being	boat	4	0	minecraft:boat=4,minecraft:can_ride_default=4	LeasherID=4=-1,Motion=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,definitions=9=
+being	camel	5	5	minecraft:camel=5,minecraft:camel_adult=5,minecraft:camel_sitting=1,minecraft:camel_standing=4	Air=2=300,Armor=9=,Attributes=9=,ChestItems=9=,IsTamed=1=1,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OnGround=1=1,OwnerNew=4=-1,Persistent=1=1,Rotation=9=,SkipBodySlotUpgrade=1=1,Tags=9=,TargetID=4=-1,canPickupItems=1=1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	cat	77	76	minecraft:cat=77,minecraft:cat_adult=77,minecraft:cat_british=9,minecraft:cat_calico=4,minecraft:cat_jellie=8,minecraft:cat_persian=6,minecraft:cat_ragdoll=4,minecraft:cat_red=6,minecraft:cat_siamese=7,minecraft:cat_tabby=6,minecraft:cat_tame=21,minecraft:cat_tuxedo=6,minecraft:cat_white=4,minecraft:cat_wild=56	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OnGround=1=1,OwnerNew=4=-1,RewardPlayersOnFirstFounding=1=1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	cat|baby	10	10	minecraft:cat=10,minecraft:cat_baby=10,minecraft:cat_british=2,minecraft:cat_calico=2,minecraft:cat_persian=1,minecraft:cat_ragdoll=2,minecraft:cat_red=1,minecraft:cat_siamese=1,minecraft:cat_tuxedo=1,minecraft:cat_wild=10	
+being	chest_minecart	1614	0	minecraft:chest_minecart=1614	ChestItems=9=,Motion=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,definitions=9=
+being	chicken	55	50	minecraft:chicken=55,minecraft:chicken_adult=55	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OnGround=1=1,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,entries=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	cod	31	2	minecraft:cod=31	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Motion=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	cow	78	76	minecraft:cow=78,minecraft:cow_adult=78	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	creeper	9	0	minecraft:creeper=9	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,NaturalSpawn=1=1,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	dolphin	3	1	dolphin_adult=3,dolphin_swimming_navigation=3,minecraft:dolphin=3	Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Motion=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=
+being	drowned	18	7	minecraft:adult_drowned=18,minecraft:can_break_doors=1,minecraft:drowned=18,minecraft:melee_equipment=16,minecraft:melee_mode=16,minecraft:mode_switcher=2,minecraft:ranged_equipment=2,minecraft:ranged_mode=2,minecraft:wander_mode=8	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,SlotDropChances=9=,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	drowned|baby	1	1	minecraft:baby_drowned=1,minecraft:drowned=1,minecraft:melee_equipment=1,minecraft:melee_mode=1	
+being	elder_guardian	6	6	minecraft:elder_guardian=6	Air=2=300,Armor=9=,Attributes=9=,Elder=1=1,HomePos=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OwnerNew=4=-1,Persistent=1=1,Rotation=9=,SpawnedByNight=1=1,Surface=1=1,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	enderman	10	0	minecraft:enderman=10,minecraft:enderman_angry=1,minecraft:enderman_calm=9,minecraft:not_riding=10	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,NaturalSpawn=1=1,Offhand=9=,OwnerNew=4=-1,Rotation=9=,SlotDropChances=9=,SpawnedByNight=1=1,Surface=1=1,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	falling_block	18	0		Motion=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,Variant=3=1529044762,definitions=9=
+being	fox	2	2	minecraft:docile_fox=2,minecraft:fox=2,minecraft:fox_adult=2,minecraft:fox_ambient_sleep=2,minecraft:fox_day=2,minecraft:fox_red=2,minecraft:fox_with_item=2	Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,SlotDropChances=9=,Tags=9=,TargetID=4=-1,definitions=9=
+being	ghast	2	0	minecraft:ghast=2	Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=
+being	glow_squid	3	0	minecraft:glow_squid=3,minecraft:squid_adult=3	Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Motion=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=
+being	guardian	17	17	minecraft:guardian=17	Air=2=300,Armor=9=,Attributes=9=,HomePos=9=,LeasherID=4=-1,Mainhand=9=,NaturalSpawn=1=1,Offhand=9=,OwnerNew=4=-1,Persistent=1=1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	happy_ghast	1	1	minecraft:adult=1,minecraft:adult_harnessed=1,minecraft:adult_mobile=1,minecraft:adult_without_passengers=1,minecraft:happy_ghast=1	Armor=9=,Attributes=9=,HomePos=9=,LeasherID=4=-1,Mainhand=9=,Motion=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=
+being	hoglin	7	3	huntable_adult=4,minecraft:hoglin=7,minecraft:hoglin_adult=7,unhuntable_adult=3,zombification_sensor=7	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OnGround=1=1,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,hasSetCanPickupItems=1=1
+being	horse	19	18	minecraft:base_black=2,minecraft:base_brown=3,minecraft:base_chestnut=3,minecraft:base_creamy=3,minecraft:base_darkbrown=2,minecraft:base_gray=2,minecraft:base_white=2,minecraft:horse=19,minecraft:horse_adult=19,minecraft:horse_saddled=7,minecraft:horse_tamed=7,minecraft:horse_wild=12,minecraft:markings_black_dots=5,minecraft:markings_white_details=3,minecraft:markings_white_dots=5,minecraft:markings_white_fields=4	Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OnGround=1=1,OwnerNew=4=-1,Rotation=9=,SkipBodySlotUpgrade=1=1,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	horse|baby	1	1	minecraft:base_brown=1,minecraft:horse=1,minecraft:horse_baby=1,minecraft:markings_white_fields=1	
+being	husk	1	1	minecraft:can_break_doors=1,minecraft:husk=1,minecraft:zombie_husk_adult=1	Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=
+being	iron_golem	21	21	minecraft:iron_golem=21,minecraft:village_created=21	Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OnGround=1=1,OwnerNew=4=-1,Persistent=1=1,RewardPlayersOnFirstFounding=1=1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,hasSetCanPickupItems=1=1
+being	item	2543	0		Motion=9=,OwnerID=4=-1,OwnerNew=4=-1,Rotation=9=,Tags=9=,definitions=9=
+being	magma_cube	1	0	minecraft:magma_cube=1,minecraft:slime_calm=1,minecraft:slime_small=1	Armor=9=,AttackCooldownActors=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=
+being	minecart	1	0	minecraft:minecart=1	Motion=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,definitions=9=
+being	pig	32	32	minecraft:pig=32,minecraft:pig_adult=32,minecraft:pig_unsaddled=32	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OnGround=1=1,OwnerNew=4=-1,Persistent=1=1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	piglin	69	51	alert_for_attack_targets=62,angry=2,attack_cooldown=20,hunter=29,interactable_piglin=30,melee_unit=34,minecraft:piglin=69,not_hunter=40,piglin_adult=69,ranged_unit=35,take_target_as_response_to_block_break=7,zombification_sensor=69	Air=2=300,Armor=9=,Attributes=9=,ChestItems=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,hasSetCanPickupItems=1=1
+being	piglin_brute	15	15	alert_for_attack_targets=15,go_back_to_spawn=7,melee_unit=15,minecraft:piglin_brute=15,zombification_sensor=15	Air=2=300,Armor=9=,Attributes=9=,HomeDimensionId=3=1,HomePos=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OwnerNew=4=-1,Persistent=1=1,Rotation=9=,Tags=9=,TargetID=4=-1,Variant=3=1,definitions=9=,hasSetCanPickupItems=1=1
+being	piglin|baby	9	7	alert_for_attack_targets=7,angry=2,attack_cooldown=1,interactable_piglin=6,minecraft:piglin=9,not_hunter=8,piglin_baby=9,zombification_sensor=9	
+being	pig|baby	2	2	minecraft:pig=2,minecraft:pig_baby=2	
+being	pillager	11	11	minecraft:illager_squad_captain=1,minecraft:pillager=11,minecraft:ranged_attack=11	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OnGround=1=1,OwnerNew=4=-1,Persistent=1=1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	rabbit	26	26	adult=26,coat_black=7,coat_brown=10,coat_salt=2,coat_splotched=1,coat_white=6,minecraft:rabbit=26	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OwnerNew=4=-1,Persistent=1=1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	salmon	5	0	minecraft:salmon=5,scale_large=1,scale_normal=2,scale_small=2	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Motion=9=,NaturalSpawn=1=1,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Surface=1=1,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	sheep	51	47	minecraft:loot_wooly=51,minecraft:rideable_wooly=51,minecraft:sheep=51,minecraft:sheep_adult=51,minecraft:sheep_brown=5,minecraft:sheep_dyeable=51,minecraft:sheep_gray=1,minecraft:sheep_white=10	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	sheep|baby	4	2	minecraft:rideable_sheared=4,minecraft:sheep=4,minecraft:sheep_baby=4,minecraft:sheep_dyeable=4,minecraft:sheep_white=4	
+being	shulker	156	156	minecraft:shulker=156,minecraft:shulker_undyed=156	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OnGround=1=1,OwnerNew=4=-1,Persistent=1=1,Rotation=9=,Tags=9=,TargetID=4=-1,Variant=3=16,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	shulker_bullet	1	0	minecraft:shulker_bullet=1	CollisionPos=9=,Motion=9=,OwnerNew=4=-1,Rotation=9=,StuckToBlockPos=9=,Tags=9=,TargetID=4=-1,definitions=9=
+being	skeleton	10	1	minecraft:melee_attack=1,minecraft:ranged_attack=8,minecraft:ranged_attack_hard=1,minecraft:skeleton=10	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,NaturalSpawn=1=1,Offhand=9=,OnGround=1=1,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	slime	1	0	minecraft:slime=1,minecraft:slime_calm=1,minecraft:slime_large=1	Armor=9=,AttackCooldownActors=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=
+being	spider	6	0	minecraft:spider=6,minecraft:spider_hostile=6,minecraft:spider_neutral=6	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,NaturalSpawn=1=1,Offhand=9=,OnGround=1=1,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	squid	2	0	minecraft:squid=2,minecraft:squid_adult=2	Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Motion=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=
+being	strider	12	3	minecraft:detect_suffocating=10,minecraft:start_suffocating=2,minecraft:strider=12,minecraft:strider_adult=12,minecraft:strider_parent_jockey=2,minecraft:strider_pathing_behaviors=12,minecraft:strider_piglin_jockey=1,minecraft:strider_saddled=1,minecraft:strider_unsaddled=11	Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,NaturalSpawn=1=1,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	strider|baby	11	0	minecraft:detect_suffocating=9,minecraft:start_suffocating=2,minecraft:strider=11,minecraft:strider_baby=11,minecraft:strider_pathing_behaviors=9	
+being	thrown_trident	10	0	minecraft:thrown_trident=10	CollisionPos=9=,Motion=9=,OwnerID=4=-1,OwnerNew=4=-1,Rotation=9=,StuckToBlockPos=9=,Tags=9=,TargetID=4=-1,definitions=9=,favoredSlot=3=-1
+being	trader_llama	13	13	minecraft:llama_adult=13,minecraft:llama_brown=2,minecraft:llama_creamy=3,minecraft:llama_gray=3,minecraft:llama_persistence=12,minecraft:llama_tamed=1,minecraft:llama_unchested=1,minecraft:llama_unleashed=1,minecraft:llama_wandering_trader=13,minecraft:llama_white=5,minecraft:strength_1=2,minecraft:strength_2=5,minecraft:strength_3=6,minecraft:trader_llama=13	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,MarkVariant=3=1,Offhand=9=,OwnerNew=4=-1,Persistent=1=1,Rotation=9=,StrengthMax=3=5,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	turtle	5	2	minecraft:adult=5,minecraft:turtle=5	Air=2=300,Armor=9=,Attributes=9=,HomePos=9=,LeasherID=4=-1,Mainhand=9=,NaturalSpawn=1=1,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Surface=1=1,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	villager_v2	110	110	adult=52,armorer=1,basic_schedule=82,bed_schedule_villager=16,behavior_non_peasant=1,behavior_peasant=109,desert_villager=33,home_schedule_villager=9,jobless_schedule=27,make_and_receive_love=94,minecraft:villager_v2=110,nitwit=27,savanna_villager=5,snow_villager=11,taiga_villager=5,trade_resupply_component_group=1,unskilled=83,villager_skin_0=18,villager_skin_1=23,villager_skin_2=16,villager_skin_3=14,villager_skin_4=21,villager_skin_5=18,wander_schedule_villager=84,weaponsmith=1,work_schedule=1,work_schedule_villager=1	Armor=9=,Attributes=9=,ChestItems=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OwnerNew=4=-1,Persistent=1=1,Rotation=9=,SlotDropChances=9=,Tags=9=,TargetID=4=-1,definitions=9=,hasSetCanPickupItems=1=1
+being	villager_v2|armorer	17	17	adult=17,armorer=17,behavior_non_peasant=17,desert_villager=1,home_schedule_villager=1,make_and_receive_love=17,minecraft:villager_v2=17,savanna_villager=2,snow_villager=1,taiga_villager=4,trade_resupply_component_group=6,unskilled=11,villager_skin_0=3,villager_skin_2=3,villager_skin_3=4,villager_skin_4=2,villager_skin_5=5,work_schedule=17,work_schedule_farmer=1,work_schedule_villager=15	
+being	villager_v2|baby	10	10	baby=10,child_schedule=10,desert_villager=4,home_schedule_villager=2,make_and_receive_love=3,minecraft:villager_v2=10,play_schedule_villager=8,snow_villager=1,taiga_villager=1,unskilled=2,villager_skin_0=4,villager_skin_2=2,villager_skin_3=1,villager_skin_4=1,villager_skin_5=2	
+being	villager_v2|butcher	4	4	adult=4,behavior_non_peasant=4,butcher=4,desert_villager=1,make_and_receive_love=4,minecraft:villager_v2=4,snow_villager=1,trade_resupply_component_group=2,unskilled=1,villager_skin_0=2,villager_skin_2=1,villager_skin_5=1,work_schedule=4,work_schedule_villager=4	
+being	villager_v2|cartographer	4	4	adult=4,behavior_non_peasant=4,cartographer=4,desert_villager=2,make_and_receive_love=4,minecraft:villager_v2=4,trade_resupply_component_group=1,unskilled=4,villager_skin_0=1,villager_skin_1=1,villager_skin_3=1,villager_skin_5=1,work_schedule=4,work_schedule_villager=4	
+being	villager_v2|cleric	5	5	adult=5,behavior_non_peasant=5,cleric=5,home_schedule_villager=2,make_and_receive_love=5,minecraft:villager_v2=5,trade_resupply_component_group=2,unskilled=3,villager_skin_1=3,villager_skin_2=1,villager_skin_4=1,work_schedule=5,work_schedule_villager=3	
+being	villager_v2|farmer	36	36	adult=36,behavior_peasant=1,desert_villager=8,farmer=36,farmer_schedule=36,home_schedule_villager=9,make_and_receive_love=36,minecraft:villager_v2=36,savanna_villager=5,snow_villager=3,taiga_villager=1,trade_resupply_component_group=6,unskilled=33,villager_skin_0=8,villager_skin_1=6,villager_skin_2=4,villager_skin_3=6,villager_skin_4=8,villager_skin_5=4,work_schedule_farmer=35	
+being	villager_v2|fisherman	5	5	adult=5,behavior_non_peasant=5,desert_villager=2,fisher_schedule=5,fisherman=5,home_schedule_villager=2,make_and_receive_love=5,minecraft:villager_v2=5,snow_villager=2,trade_resupply_component_group=3,unskilled=4,villager_skin_0=1,villager_skin_1=1,villager_skin_4=3,work_schedule_fisher=3	
+being	villager_v2|fletcher	5	5	adult=5,behavior_non_peasant=5,fletcher=5,make_and_receive_love=5,minecraft:villager_v2=5,trade_resupply_component_group=5,villager_skin_1=3,villager_skin_2=1,villager_skin_5=1,work_schedule=5,work_schedule_villager=5	
+being	villager_v2|leatherworker	7	7	adult=7,behavior_non_peasant=7,desert_villager=1,leatherworker=7,make_and_receive_love=7,minecraft:villager_v2=7,savanna_villager=2,snow_villager=1,trade_resupply_component_group=2,unskilled=4,villager_skin_0=1,villager_skin_1=2,villager_skin_2=2,villager_skin_4=1,villager_skin_5=1,work_schedule=7,work_schedule_villager=7	
+being	villager_v2|librarian	30	30	adult=30,bed_schedule_villager=2,behavior_non_peasant=30,desert_villager=1,home_schedule_villager=1,librarian=30,librarian_schedule=30,make_and_receive_love=28,minecraft:villager_v2=30,snow_villager=1,trade_resupply_component_group=25,unskilled=6,villager_skin_0=6,villager_skin_1=2,villager_skin_2=8,villager_skin_3=4,villager_skin_4=7,villager_skin_5=3,work_schedule_librarian=27	
+being	villager_v2|mason	1	1	adult=1,behavior_non_peasant=1,home_schedule_villager=1,make_and_receive_love=1,mason=1,minecraft:villager_v2=1,unskilled=1,villager_skin_5=1,work_schedule=1	
+being	villager_v2|shepherd	2	2	adult=2,behavior_non_peasant=2,desert_villager=1,make_and_receive_love=2,minecraft:villager_v2=2,shepherd=2,unskilled=2,villager_skin_3=1,villager_skin_4=1,work_schedule=2,work_schedule_villager=2	
+being	villager_v2|toolsmith	2	2	adult=2,behavior_non_peasant=2,make_and_receive_love=2,minecraft:villager_v2=2,toolsmith=2,trade_resupply_component_group=2,unskilled=1,villager_skin_0=1,villager_skin_5=1,work_schedule=2,work_schedule_villager=2	
+being	villager_v2|weaponsmith	11	11	adult=11,bed_schedule_villager=2,behavior_non_peasant=11,make_and_receive_love=9,minecraft:villager_v2=11,savanna_villager=1,snow_villager=3,taiga_villager=3,trade_resupply_component_group=5,unskilled=9,villager_skin_0=1,villager_skin_1=3,villager_skin_2=3,villager_skin_3=2,villager_skin_5=2,weaponsmith=11,work_schedule=11,work_schedule_villager=9	
+being	vindicator	1	1	minecraft:default_targeting=1,minecraft:vindicator=1	Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Motion=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=
+being	wandering_trader	11	1	managed=11,minecraft:wandering_trader=11	Air=2=300,Armor=9=,Attributes=9=,HomePos=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OnGround=1=1,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,entries=9=,hasSetCanPickupItems=1=1
+being	xp_orb	351	0	minecraft:xp_orb=351	Motion=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,definitions=9=
+being	zombie	26	20	minecraft:can_break_doors=5,minecraft:can_have_equipment=26,minecraft:convert_to_drowned=1,minecraft:look_to_start_drowned_transformation=2,minecraft:not_on_zombie_horse=12,minecraft:start_drowned_transformation=1,minecraft:zombie=26,minecraft:zombie_adult=26,minecraft:zombie_default=12	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,NaturalSpawn=1=1,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	zombie_horse	2	2	minecraft:horse_adult=2,minecraft:horse_can_be_leashed=2,minecraft:horse_saddled=2,minecraft:horse_tamed=2,minecraft:zombie_horse=2	Armor=9=,Attributes=9=,ChestItems=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=
+being	zombie_pigman	42	7	minecraft:pig_zombie_adult=41,minecraft:pig_zombie_calm=41,minecraft:strider_jockey=1,minecraft:zombie_pigman=42	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OwnerNew=4=-1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,hasSetCanPickupItems=1=1
+being	zombie_pigman|baby	6	1	minecraft:pig_zombie_baby=6,minecraft:pig_zombie_calm=6,minecraft:zombie_pigman=6	
+being	zombie_villager_v2	5	5	adult=5,armorer=1,farmer=1,librarian=1,minecraft:zombie_villager_v2=5,shepherd=1,villager_skin_0=3,villager_skin_2=2,weaponsmith=1	Air=2=300,Armor=9=,Attributes=9=,LeasherID=4=-1,Mainhand=9=,Offhand=9=,OnGround=1=1,OwnerNew=4=-1,Persistent=1=1,Rotation=9=,Tags=9=,TargetID=4=-1,definitions=9=,expDropEnabled=1=1,hasSetCanPickupItems=1=1
+being	zombie_villager_v2|baby	1	1	baby=1,cartographer=1,minecraft:zombie_villager_v2=1,villager_skin_0=1	
 water	false	0	14750

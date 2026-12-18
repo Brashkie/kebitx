@@ -266,3 +266,140 @@ Mundo do Java
 Um mundo salvo, sem pacotes a verificar: inspecione-o para ver o que contém.
 Edição: {0}
 Tamanho: {0} em disco; descompactado, terreno {1}, entidades {2}; jogadores {3}
+Converter
+Faz uma cópia para a outra edição do jogo. Este não é alterado.
+Converter este mundo para Java?
+Converter este mundo para Bedrock?
+Um mundo novo, {0}, vai aparecer no jogo. Este só é lido.
+De qual mundo do Bedrock partir? Ele só é lido.
+Parte de {0}, que só é lido.
+Convertendo...
+Lendo os dois jogos
+Escrevendo o novo
+Conferindo o que foi escrito
+Mundo convertido: {0}
+Não foi possível converter
+Mundo novo: {0}
+Blocos: {0} % comprovados, {1} % com menos provas, {2} % perdem um detalhe, {3} ficam como ar
+Entidades: {0} convertidas, {1} perdidas
+Baús, placas e similares: {0} convertidos, {1} perdidos
+Tudo o que foi escrito foi relido e está como devia.
+Os biomas não são convertidos.
+Se o jogo estiver aberto, feche e abra de novo para ver o mundo novo.
+O que foi escrito não foi relido como devia, então não foi mantido.
+Crie um mundo novo no Bedrock, entre uma vez e saia. Depois tente de novo: a conversão precisa partir de um feito pelo jogo.
+O Minecraft Java precisa estar instalado neste computador.
+O Minecraft Bedrock precisa estar instalado neste computador.
+Bloco como ar
+Detalhe perdido
+Entidade perdida
+Entidade incompleta
+Conteúdo perdido
+Conteúdo incompleto
+Item perdido
+Tabela de saque perdida
+Em blocos
+Em entidades
+Em conteúdos
+Lendo o que será convertido
+Converter este pacote para Bedrock?
+Um pacote novo, {0}, vai aparecer no jogo. Este só é lido.
+Pacote convertido: {0}
+Seus arquivos: {0} são convertidos, {1} precisam ser adaptados, {2} precisam ser refeitos
+Arquivos escritos: {0}
+Pacote novo: {0}
+Suas receitas e similares: {0}
+O pacote novo foi analisado: nada nele está quebrado.
+O pacote novo foi analisado: {0} problemas. Abra-o aqui para vê-los.
+Para terminar à mão: {0}
+Se o jogo estiver aberto, feche e abra de novo para ver o pacote novo.
+Convertido
+A adaptar
+A refazer
+Convertidos
+A adaptar
+A refazer
+Projeto de add-on: {0}
+Este projeto de add-on não pode ser lido
+Compile para conferi-lo e colocá-lo no jogo, ou em um arquivo para compartilhar. O que você escreveu não é alterado.
+Não foi possível compilar
+{0} referências quebradas e {1} erros de compatibilidade: nada foi exportado. Abra aqui os pacotes para vê-los.
+Foi analisado antes: nada nele está quebrado.
+Não foi analisado: o projeto pede assim.
+Add-on compilado: {0}
+Não foi possível compará-los
+Não há nenhum pacote nem mundo em {0}
+São a mesma pasta: escolha uma cópia de antes.
+Lendo a de antes
+Lendo esta
+Piorou: algo que funcionava agora falha
+Nada mudou entre elas
+Nada do que funcionava falha agora
+Comparado com {0}
+Problemas: {0} antes, {1} agora
+Outros pacotes ou mundos ainda podem usar o que foi removido.
+Pacote sumido
+Pacote adicionado
+Corrigido
+Removido
+Adicionado
+Falham agora
+Outras mudanças
+Comparando...
+Escolha a versão de antes
+Comparar
+Comparar...
+Compilar...
+Diz o que mudou desde uma cópia de antes e o que parou de funcionar. Nada é escrito.
+Confere e coloca no jogo ou em um arquivo para compartilhar.
+Colocar no jogo, para testar
+Um arquivo com tudo (.mcaddon)
+Um arquivo por pacote (.mcpack)
+Um mundo com os pacotes dentro (.mcworld)
+Pastas, junto ao projeto
+Para compilar, este projeto executa estes programas. Você confia nele?
+Compilando o add-on...
+Ainda está compilando. Fechar mesmo assim?
+O que estava exportando pode ficar pela metade.
+Já é igual no Bedrock: nada a escrever
+Extras do OptiFine
+Shaders
+Código Java
+Dados do pacote
+Texturas animadas
+Sons
+Textos
+Tabelas de saque
+Receitas
+Funções
+Itens e blocos do mod
+Modelos
+Texturas
+Outros arquivos
+textura no mesmo lugar que no Bedrock
+textura com outro nome no Bedrock, confirmado pelo jogo
+textura reconhecida pelos pixels: no Bedrock está em outro lugar
+textura reconhecida pelo nome, único entre as do seu tipo
+textura sem equivalente conhecido no Bedrock: é preciso dizer qual é
+mesmo nome mas outras proporções: é preciso reposicionar o desenho
+arquivo original do Java sem mudanças: nada a mudar no Bedrock
+textura animada: copiada com sua animação
+animação de uma textura: passa para o formato do Bedrock
+dados do pacote: o manifesto do Bedrock é criado
+modelo do Java: vira geometria do Bedrock ou um bloco próprio
+ainda não há regra automática (fontes, atlas, equipamento...)
+shaders do Java: o Bedrock não tem equivalente (o mais próximo é o Vibrant Visuals)
+som reconhecido pelos arquivos: passa para o formato do Bedrock
+textos reconhecidos por serem idênticos em inglês
+Escolha abaixo o que fazer com ele.
+textura ou som
+entidade de cliente
+Escolher
+Idioma
+Sim
+Não
+OK
+Usar esta pasta
+Voltar
+Essa pasta não pode ser aberta.
+A biblioteca atual do kebitx precisa estar junto a este programa.

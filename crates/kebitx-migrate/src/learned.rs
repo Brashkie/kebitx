@@ -17,6 +17,7 @@
 //! Each world adds to it. One that answers something else is not believed over the others nor
 //! the other way around: the state becomes disputed, and teaches nothing until that is settled.
 
+use crate::kept::{self, Being, Holder, Kept};
 use crate::placed::{join_answers, Placed};
 use crate::states::{BlockState, GameProofs, JavaProps};
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,6 +46,12 @@ pub struct Learned {
     pub java_default: BTreeMap<String, BlockState>,
     /// Bedrock's block -> how many Bedrock worlds saved with water inside it, and how many in all.
     pub bedrock_wet: BTreeMap<String, (u64, u64)>,
+    /// Bedrock's block -> the block entity worlds have on it.
+    pub holders: BTreeMap<String, Holder>,
+    /// Bedrock's entity -> how worlds save it (`kept::being_key`).
+    pub beings: BTreeMap<String, Being>,
+    /// Bedrock's blocks whose item worlds save without the block inside it.
+    pub bare_items: BTreeSet<String>,
 }
 
 /// A Bedrock block the game keeps water inside: wet in all but one in a thousand, of a thousand
@@ -141,6 +148,32 @@ impl Learned {
                     }
                     out.bedrock_default.insert(block.to_string(), state);
                 }
+                ["bitem", item] if kept::plain(item) => {
+                    out.bare_items.insert(item.to_string());
+                }
+                ["bholds", block, id, seen, fields] => {
+                    if !kept::plain(block) || !kept::plain(id) {
+                        return Err(bad());
+                    }
+                    let holder = Holder {
+                        id: id.to_string(),
+                        seen: seen.parse().map_err(|_| bad())?,
+                        fields: kept::read_fields(fields).ok_or_else(bad)?,
+                    };
+                    out.holders.insert(block.to_string(), holder);
+                }
+                ["being", key, seen, persistent, groups, fields] => {
+                    if !key.split('|').all(kept::plain) {
+                        return Err(bad());
+                    }
+                    let being = Being {
+                        seen: seen.parse().map_err(|_| bad())?,
+                        persistent: persistent.parse().map_err(|_| bad())?,
+                        groups: kept::read_groups(groups).ok_or_else(bad)?,
+                        fields: kept::read_fields(fields).ok_or_else(bad)?,
+                    };
+                    out.beings.insert(key.to_string(), being);
+                }
                 ["bwet", block, wet, all] => {
                     let wet: u64 = wet.parse().map_err(|_| bad())?;
                     let all: u64 = all.parse().map_err(|_| bad())?;
@@ -226,6 +259,24 @@ impl Learned {
         }
         for (block, (wet, all)) in &self.bedrock_wet {
             out.push_str(&format!("bwet\t{block}\t{wet}\t{all}\n"));
+        }
+        for item in &self.bare_items {
+            out.push_str(&format!("bitem\t{item}\n"));
+        }
+        for (block, h) in &self.holders {
+            let fields = kept::write_fields(&h.fields);
+            out.push_str(&format!(
+                "bholds\t{block}\t{}\t{}\t{fields}\n",
+                h.id, h.seen
+            ));
+        }
+        for (key, b) in &self.beings {
+            let groups = kept::write_groups(&b.groups);
+            let fields = kept::write_fields(&b.fields);
+            out.push_str(&format!(
+                "being\t{key}\t{}\t{}\t{groups}\t{fields}\n",
+                b.seen, b.persistent
+            ));
         }
         for ((value, wet), count) in &self.water {
             out.push_str(&format!("water\t{value}\t{}\t{count}\n", u8::from(*wet)));
@@ -323,6 +374,50 @@ impl Learned {
             let known = self.bedrock_wet.entry(name.to_string()).or_default();
             known.0 += here;
             known.1 += all;
+        }
+    }
+
+    /// What a world's blocks carry and how its entities are saved. Once for a world, as
+    /// [`Learned::add_bedrock_wet`]. Of what two worlds show, a field stays if both always
+    /// have it, with the value of the one that showed more.
+    pub fn add_kept(&mut self, world: &Kept) {
+        fn join(known: &mut kept::Fields, more: &kept::Fields, seen_more: bool) {
+            known.retain(|k, v| more.get(k).is_some_and(|m| m.0 == v.0));
+            for (key, value) in known.iter_mut() {
+                let other = &more[key];
+                if value.0 == 8 && value.1 != other.1 {
+                    value.1 = "*".to_string();
+                } else if seen_more {
+                    value.1.clone_from(&other.1);
+                }
+            }
+        }
+        self.bare_items.extend(world.bare_items.iter().cloned());
+        for (block, more) in &world.holders {
+            match self.holders.get_mut(block) {
+                None => {
+                    self.holders.insert(block.clone(), more.clone());
+                }
+                Some(known) if known.id == more.id => {
+                    join(&mut known.fields, &more.fields, more.seen > known.seen);
+                    known.seen += more.seen;
+                }
+                // two answers: the one seen more
+                Some(known) if more.seen > known.seen => *known = more.clone(),
+                Some(_) => {}
+            }
+        }
+        for (key, more) in &world.beings {
+            let Some(known) = self.beings.get_mut(key) else {
+                self.beings.insert(key.clone(), more.clone());
+                continue;
+            };
+            join(&mut known.fields, &more.fields, more.seen > known.seen);
+            known.seen += more.seen;
+            known.persistent += more.persistent;
+            for (group, n) in &more.groups {
+                *known.groups.entry(group.clone()).or_default() += n;
+            }
         }
     }
 
@@ -742,6 +837,9 @@ mod tests {
                         | "prop"
                         | "jdefault"
                         | "bwet"
+                        | "bholds"
+                        | "bitem"
+                        | "being"
                         | "bstate"
                         | "bdefault"
                         | "water"

@@ -14,5 +14,6 @@ crate-type = ["cdylib", "rlib"]
 kebitx-build.workspace = true
 kebitx-core.workspace = true
 kebitx-java.workspace = true
+kebitx-migrate.workspace = true
 kebitx-repair.workspace = true
 kebitx-world.workspace = true

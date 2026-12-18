@@ -266,3 +266,140 @@ Java-Welt
 Eine gespeicherte Welt ohne zu prüfende Pakete: untersuche sie, um zu sehen, was sie enthält.
 Edition: {0}
 Größe: {0} auf der Festplatte; entpackt, Gelände {1}, Entitäten {2}; Spieler {3}
+Umwandeln
+Erstellt eine Kopie für die andere Edition des Spiels. Das Original bleibt unverändert.
+Diese Welt für Java umwandeln?
+Diese Welt für Bedrock umwandeln?
+Im Spiel erscheint eine neue Welt, {0}. Diese wird nur gelesen.
+Von welcher Bedrock-Welt ausgehen? Sie wird nur gelesen.
+Ausgangspunkt ist {0}, die nur gelesen wird.
+Wird umgewandelt...
+Beide Spiele werden gelesen
+Das Neue wird geschrieben
+Das Geschriebene wird geprüft
+Welt umgewandelt: {0}
+Die Umwandlung ist fehlgeschlagen
+Neue Welt: {0}
+Blöcke: {0} % bewiesen, {1} % mit weniger Belegen, {2} % verlieren ein Detail, {3} bleiben Luft
+Entitys: {0} umgewandelt, {1} verloren
+Truhen, Schilder und Ähnliches: {0} umgewandelt, {1} verloren
+Alles Geschriebene wurde erneut gelesen und ist wie beabsichtigt.
+Biome werden nicht umgewandelt.
+Wenn das Spiel offen ist, schließe und öffne es erneut, um die neue Welt zu sehen.
+Das Geschriebene ließ sich nicht wie erwartet lesen und wurde daher nicht behalten.
+Erstelle in Bedrock eine neue Welt, betritt sie einmal und verlasse sie. Versuche es dann erneut: Die Umwandlung braucht als Ausgangspunkt eine vom Spiel erstellte Welt.
+Minecraft Java muss auf diesem Computer installiert sein.
+Minecraft Bedrock muss auf diesem Computer installiert sein.
+Block wurde Luft
+Detail verloren
+Entity verloren
+Entity unvollständig
+Inhalt verloren
+Inhalt unvollständig
+Gegenstand verloren
+Beutetabelle verloren
+Bei Blöcken
+Bei Entitys
+Bei Inhalten
+Das Umzuwandelnde wird gelesen
+Dieses Paket für Bedrock umwandeln?
+Im Spiel erscheint ein neues Paket, {0}. Dieses wird nur gelesen.
+Paket umgewandelt: {0}
+Seine Dateien: {0} umgewandelt, {1} anzupassen, {2} neu zu erstellen
+Geschriebene Dateien: {0}
+Neues Paket: {0}
+Seine Rezepte und Ähnliches: {0}
+Das neue Paket wurde analysiert: Nichts darin ist defekt.
+Das neue Paket wurde analysiert: {0} Probleme. Öffne es hier, um sie zu sehen.
+Von Hand fertigzustellen: {0}
+Wenn das Spiel offen ist, schließe und öffne es erneut, um das neue Paket zu sehen.
+Umgewandelt
+Anzupassen
+Neu zu erstellen
+Umgewandelt
+Anzupassen
+Neu zu erstellen
+Add-on-Projekt: {0}
+Dieses Add-on-Projekt kann nicht gelesen werden
+Baue es, um es zu prüfen und ins Spiel oder in eine Datei zum Teilen zu bringen. Deine Dateien bleiben unverändert.
+Das Bauen ist fehlgeschlagen
+{0} defekte Verweise und {1} Kompatibilitätsfehler: Nichts wurde exportiert. Öffne hier die Pakete, um sie zu sehen.
+Es wurde vorher analysiert: Nichts darin ist defekt.
+Es wurde nicht analysiert: So will es das Projekt.
+Add-on gebaut: {0}
+Sie konnten nicht verglichen werden
+In {0} ist weder ein Paket noch eine Welt
+Es ist derselbe Ordner: Wähle eine frühere Kopie.
+Die frühere wird gelesen
+Diese wird gelesen
+Es wurde schlechter: Etwas, das lief, scheitert jetzt
+Zwischen ihnen hat sich nichts geändert
+Nichts, was lief, scheitert jetzt
+Verglichen mit {0}
+Probleme: vorher {0}, jetzt {1}
+Andere Pakete oder Welten nutzen das Entfernte vielleicht noch.
+Paket fehlt
+Paket neu
+Behoben
+Entfernt
+Neu
+Scheitern jetzt
+Andere Änderungen
+Wird verglichen...
+Wähle die frühere Version
+Vergleichen
+Vergleichen...
+Bauen...
+Sagt, was sich seit einer früheren Kopie geändert hat und was nicht mehr läuft. Nichts wird geschrieben.
+Prüft es und bringt es ins Spiel oder in eine Datei zum Teilen.
+Ins Spiel bringen, zum Ausprobieren
+Eine Datei mit allem (.mcaddon)
+Eine Datei pro Paket (.mcpack)
+Eine Welt mit den Paketen darin (.mcworld)
+Ordner, beim Projekt
+Zum Bauen startet dieses Projekt diese Programme. Vertraust du ihm?
+Add-on wird gebaut...
+Es wird noch gebaut. Trotzdem schließen?
+Was gerade exportiert wird, bleibt vielleicht unvollständig.
+In Bedrock schon gleich: nichts zu schreiben
+OptiFine-Extras
+Shader
+Java-Code
+Paketangaben
+Animierte Texturen
+Klänge
+Texte
+Beutetabellen
+Rezepte
+Funktionen
+Gegenstände und Blöcke der Mod
+Modelle
+Texturen
+Andere Dateien
+Textur an derselben Stelle wie in Bedrock
+Textur mit anderem Namen in Bedrock, vom Spiel bestätigt
+Textur an ihren Pixeln erkannt: in Bedrock an anderer Stelle
+Textur am Namen erkannt, einzigartig in ihrer Art
+Textur ohne bekanntes Gegenstück in Bedrock: Zuordnung nötig
+gleicher Name, andere Proportionen: Das Bild muss neu angeordnet werden
+Originaldatei von Java, unverändert: in Bedrock nichts zu ändern
+animierte Textur: mit ihrer Animation kopiert
+Texturanimation: ins Bedrock-Format übertragen
+Paketangaben: Das Bedrock-Manifest wird erstellt
+Java-Modell: wird zu Bedrock-Geometrie oder einem eigenen Block
+noch keine automatische Regel (Schriften, Atlanten, Ausrüstung ...)
+Java-Shader: kein Gegenstück in Bedrock (am nächsten kommt Vibrant Visuals)
+Klang an seinen Dateien erkannt: ins Bedrock-Format übertragen
+Texte erkannt, weil sie auf Englisch gleich sind
+Wähle unten, was damit geschehen soll.
+Textur oder Klang
+Client-Entity
+Wählen
+Sprache
+Ja
+Nein
+OK
+Diesen Ordner verwenden
+Zurück
+Dieser Ordner kann nicht geöffnet werden.
+Die aktuelle kebitx-Bibliothek muss neben diesem Programm liegen.

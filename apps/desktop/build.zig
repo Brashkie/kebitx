@@ -27,6 +27,17 @@ pub fn build(b: *std.Build) void {
     tests.addCSourceFiles(.{ .files = &.{ "src/report.c", "src/report_test.c" }, .flags = &flags });
     b.step("test", "Run the report reader's tests").dependOn(&b.addRunArtifact(tests).step);
 
+    // the shared window with no screen: built on every system, and run by the tests of each
+    const headless = b.addExecutable(.{
+        .name = "kebitx-headless",
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    headless.addCSourceFiles(.{ .files = &.{ "src/report.c", "src/draw.c", "src/ui.c", "src/headless.c" }, .flags = &flags });
+    if (target.result.os.tag == .linux) headless.linkSystemLibrary("dl");
+    b.step("headless", "Build the window with no screen").dependOn(&b.addInstallArtifact(headless, .{}).step);
+
     if (target.result.os.tag == .linux) {
         const app = b.addExecutable(.{
             .name = "kebitx-app",
@@ -34,7 +45,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .link_libc = true,
         });
-        app.addCSourceFiles(.{ .files = &.{ "src/report.c", "src/x11.c" }, .flags = &flags });
+        app.addCSourceFiles(.{ .files = &.{ "src/report.c", "src/draw.c", "src/ui.c", "src/x11.c" }, .flags = &flags });
         // inside libc since glibc 2.34; apart before it
         app.linkSystemLibrary("dl");
         app.linkSystemLibrary("pthread");

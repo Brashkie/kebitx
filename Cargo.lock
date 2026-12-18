@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "kebitx-build"
-version = "2.7.0"
+version = "2.8.0"
 dependencies = [
  "kebitx-core",
 ]
 
 [[package]]
 name = "kebitx-cli"
-version = "2.7.0"
+version = "2.8.0"
 dependencies = [
  "kebitx-build",
  "kebitx-core",
@@ -23,25 +23,26 @@ dependencies = [
 
 [[package]]
 name = "kebitx-core"
-version = "2.7.0"
+version = "2.8.0"
 dependencies = [
  "kebitx-native",
 ]
 
 [[package]]
 name = "kebitx-ffi"
-version = "2.7.0"
+version = "2.8.0"
 dependencies = [
  "kebitx-build",
  "kebitx-core",
  "kebitx-java",
+ "kebitx-migrate",
  "kebitx-repair",
  "kebitx-world",
 ]
 
 [[package]]
 name = "kebitx-java"
-version = "2.7.0"
+version = "2.8.0"
 dependencies = [
  "kebitx-build",
  "kebitx-core",
@@ -50,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "kebitx-migrate"
-version = "2.7.0"
+version = "2.8.0"
 dependencies = [
  "kebitx-build",
  "kebitx-core",
@@ -60,18 +61,18 @@ dependencies = [
 
 [[package]]
 name = "kebitx-native"
-version = "2.7.0"
+version = "2.8.0"
 
 [[package]]
 name = "kebitx-repair"
-version = "2.7.0"
+version = "2.8.0"
 dependencies = [
  "kebitx-core",
 ]
 
 [[package]]
 name = "kebitx-world"
-version = "2.7.0"
+version = "2.8.0"
 dependencies = [
  "kebitx-core",
 ]

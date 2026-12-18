@@ -266,3 +266,140 @@ Java world
 A saved world, with no packs to check: inspect it to see what it holds.
 Edition: {0}
 Size: {0} on disk; unpacked, terrain {1}, entities {2}; players {3}
+Convert
+Makes a copy for the other edition of the game. This one is not touched.
+Convert this world to Java?
+Convert this world to Bedrock?
+A new world, {0}, will appear in the game. This one is only read.
+Which Bedrock world to start from? It is only read.
+It starts from {0}, which is only read.
+Converting...
+Reading both games
+Writing the new one
+Checking what was written
+World converted: {0}
+It could not be converted
+New world: {0}
+Blocks: {0} % proven, {1} % on less evidence, {2} % with a detail lost, {3} left as air
+Entities: {0} converted, {1} lost
+Chests, signs and the like: {0} converted, {1} lost
+Everything written was read back and is as it was meant.
+Biomes are not converted.
+If the game is open, close it and open it again to see the new world.
+What was written did not read back as it should, so it was not kept.
+Create a new world in Bedrock, enter it once and leave. Then try again: the conversion needs one made by the game to start from.
+Minecraft Java must be installed on this computer.
+Minecraft Bedrock must be installed on this computer.
+Block left as air
+Block detail lost
+Entity lost
+Entity incomplete
+Contents lost
+Contents incomplete
+Item lost
+Loot table lost
+In blocks
+In entities
+In contents
+Reading what to convert
+Convert this pack to Bedrock?
+A new pack, {0}, will appear in the game. This one is only read.
+Pack converted: {0}
+Its files: {0} convert, {1} need adapting, {2} have to be rebuilt
+Files written: {0}
+New pack: {0}
+Its recipes and the like: {0}
+The new pack was analysed: nothing in it is broken.
+The new pack was analysed: {0} problems. Open it here to see them.
+To finish by hand: {0}
+If the game is open, close it and open it again to see the new pack.
+File converted
+File to adapt
+File to rebuild
+Converted
+To adapt
+To rebuild
+Add-on project: {0}
+This add-on project cannot be read
+Build it to check it and put it in the game, or in a file to share. What you wrote is not touched.
+It could not be built
+{0} broken references and {1} compatibility errors: nothing was exported. Open its packs here to see them.
+It was analysed before: nothing in it is broken.
+It was not analysed: the project asks for that.
+Add-on built: {0}
+They could not be compared
+There is no pack and no world in {0}
+They are the same folder: choose a copy from before.
+Reading the one from before
+Reading this one
+It got worse: something that worked fails now
+Nothing changed between them
+Nothing that worked fails now
+Compared with {0}
+Problems: {0} before, {1} now
+What was removed may still be used by other packs or worlds.
+Pack gone
+Pack added
+Fixed
+Removed
+Added
+Fail now
+Other changes
+Comparing...
+Choose the version from before
+Compare
+Compare...
+Build...
+Says what changed since a copy from before, and what works no more. Nothing is written.
+Checks it, and puts it in the game or in a file to share.
+Put it in the game, to try it
+A file with everything (.mcaddon)
+A file for each pack (.mcpack)
+A world with the packs inside (.mcworld)
+Folders, beside the project
+To build it, this project runs these programs. Do you trust it?
+Building the add-on...
+It is still building. Close anyway?
+What it was exporting may be left half done.
+The same in Bedrock already: nothing to write
+OptiFine extras
+Shaders
+Java code
+Pack details
+Animated textures
+Sounds
+Texts
+Loot tables
+Recipes
+Functions
+Items and blocks of the mod
+Models
+Textures
+Other files
+texture at the same path in Bedrock
+texture renamed by the Java-to-Bedrock name table, confirmed by the game
+texture proven by its pixels: the Java game's picture is Bedrock's at another path
+texture matched by its unique file name among its kind
+texture with no Bedrock file at that path or name: needs a name mapping
+same texture name, other proportions: the layout differs, needs remapping
+the Java game's own file, unchanged: nothing for Bedrock to change
+animated texture: copied, with a flipbook entry
+texture animation: becomes a flipbook entry
+pack metadata: a Bedrock manifest is generated
+Java model: becomes Bedrock geometry or a block definition
+no automatic rule yet (fonts, atlases, equipment, ...)
+Java shaders: no Bedrock equivalent (Vibrant Visuals is the closest)
+sound event mapped by its files: rewritten in sound_definitions.json
+language file: strings proven by identical English
+Choose what to do with it below.
+texture or sound
+client entity
+Choose
+Language
+Yes
+No
+OK
+Use this folder
+Back
+That folder cannot be opened.
+The current kebitx library must be next to this program.

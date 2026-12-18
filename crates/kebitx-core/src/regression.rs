@@ -26,6 +26,7 @@ use crate::filesystem::{
     all_files, asset_stem, discover_animation_files, discover_entities, discover_models,
     discover_render_controllers, is_asset,
 };
+use crate::i18n::tr;
 use crate::json::{self, Json};
 use crate::manifest::{packs_in, parse_version, read_manifest};
 use crate::parser::model::parse_models;
@@ -55,6 +56,42 @@ pub struct Snapshot {
     pub packs: BTreeMap<String, String>,
     /// problem -> key of the pack it was found in
     pub problem_packs: BTreeMap<String, String>,
+    /// problem -> the same as people read it
+    pub said: BTreeMap<String, String>,
+}
+
+impl Snapshot {
+    /// A problem of this snapshot, as people read it.
+    pub fn say(&self, problem: &str) -> String {
+        self.said
+            .get(problem)
+            .cloned()
+            .unwrap_or_else(|| problem.to_string())
+    }
+}
+
+fn in_words(issue: &Issue) -> String {
+    let (what, owner, reference) = match issue {
+        Issue::Missing {
+            kind,
+            owner,
+            reference,
+        }
+        | Issue::Dead {
+            kind,
+            owner,
+            reference,
+        } => (kind.to_string(), owner, reference),
+        Issue::CaseMismatch {
+            owner, reference, ..
+        } => (tr("wrong case").to_string(), owner, reference),
+        Issue::EmptyTextureSet { file, shortname } => {
+            (tr("empty texture set").to_string(), file, shortname)
+        }
+        Issue::Unreadable { file, why } => (tr("unreadable").to_string(), file, why),
+    };
+    let fix = crate::explain::issue(issue).fix;
+    format!("{owner}: {} {reference} ({fix})", tr(&what))
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -110,6 +147,7 @@ pub fn snapshot(root: &Path, catalog: &VanillaCatalog) -> Snapshot {
 
     let mut problems = BTreeSet::new();
     let mut problem_packs = BTreeMap::new();
+    let mut said = BTreeMap::new();
     for (rp, (_, r)) in roots.iter().zip(analyze_packs(&roots, catalog)) {
         let pack = key_of(rp);
         for i in &r.issues {
@@ -128,6 +166,7 @@ pub fn snapshot(root: &Path, catalog: &VanillaCatalog) -> Snapshot {
                 other => other.clone(),
             };
             let text = format!("{i:?}");
+            said.insert(text.clone(), in_words(&i));
             problem_packs.insert(text.clone(), pack.clone());
             problems.insert(text);
         }
@@ -208,6 +247,7 @@ pub fn snapshot(root: &Path, catalog: &VanillaCatalog) -> Snapshot {
         defines,
         packs,
         problem_packs,
+        said,
     }
 }
 
