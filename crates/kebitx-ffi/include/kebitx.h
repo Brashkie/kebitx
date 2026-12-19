@@ -70,7 +70,8 @@ char *kebitx_repair_apply(const char *path, const char *fingerprint);
 char *kebitx_repair_undo(const char *backup);
 
 /* What can be given a verdict on this computer, so nobody has to know where the
- * game keeps it: a report with one note per place, as "what\tname\tpath". A what
+ * game keeps it: a report with one note per place, as "what\tname\tpath", and
+ * after them "\t\tview" when it has a picture, for kebitx_view_open. A what
  * of "Shortcut" is a game folder to browse from, not to analyse. */
 char *kebitx_places(void);
 
@@ -111,13 +112,26 @@ char *kebitx_build(const char *path, const char *target);
 char *kebitx_gallery(const char *path, kebitx_progress progress, void *user);
 
 /* Opens a view: the last part of a row of kebitx_gallery, or of a cause of kebitx_report when it has one,
- * which points out what is wrong. *what is 1 for a model, 2 for an image and 3 for both. NULL if it cannot
- * be shown. kebitx_view_draw draws it in w by h pixels of 0xRRGGBB, over ground: the model turned by
+ * which points out what is wrong. *what is 1 for a model, 2 for an image and 3 for both, and 4 more if its
+ * textures move by themselves. NULL if it cannot be shown. kebitx_view_draw draws it in w by h pixels of 0xRRGGBB, over ground: the model turned by
  * turn and tilt degrees (turn 180 is its front), or with flat its image, moved by as many pixels. */
 typedef struct kebitx_view kebitx_view;
 kebitx_view *kebitx_view_open(const char *view, int *what);
 void kebitx_view_draw(const kebitx_view *v, int flat, double turn, double tilt, double zoom,
                       unsigned ground, unsigned *pixels, int w, int h);
+
+/* What can move it, a line each: "name\tseconds\trepeats\twalks\tneeds". 0 seconds: it has no end. repeats, and
+ * walks (it is of one who walks), are 0 or 1 (and see below); needs is what only the game knows and counts as 0 here, with
+ * commas between. Empty when nothing does. kebitx_view_put puts it as number animation of them does, so
+ * many seconds after it began; with -1, at rest. Its textures, if they move, go on with the time too. */
+char *kebitx_view_animations(const kebitx_view *v);
+void kebitx_view_put(kebitx_view *v, int animation, double seconds);
+
+/* The first animation may be all an entity plays at once, as in the game: its repeats is then 2. What it does
+ * depends on what can be said of it, a line each: "query.is_sneaking\t0", with what is said now. kebitx_view_say
+ * says one: 1 is yes, 0 no. query.is_moving is whether it walks. */
+char *kebitx_view_asks(const kebitx_view *v);
+void kebitx_view_say(kebitx_view *v, const char *name, double value);
 void kebitx_view_close(kebitx_view *v);
 
 /* The language of what is said from now on, for the whole process, by its code:

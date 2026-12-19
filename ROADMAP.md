@@ -234,7 +234,11 @@ With mobile devices as the reference target.
 - [x] Pixel by pixel: faces that fight for one plane, cubes with nothing painted, damaged images, flipbooks past
   their image. Measured on the game's own 159 models: no false alarm
 - [x] Seeing it: each model in 3D and its texture, with what is wrong marked, in the app
-- [ ] Models at the pose their animations give them, and Java's models
+- [x] Models as their animations move them, and Java's block and item models. Every one with a shape opens: 4084
+  models of Java 26.3, and those of a real world of 902 with their 568 animations
+- [x] Animation controllers: everything an entity plays at once, as in the game
+- [x] Java's creatures, whose shape is only in code: 360 models of 26.3 built by running it, and mods'
+- [x] What Java's creatures do by code and not by keyframes: legs, tails, a blaze's rods, by running it too
 - Not done, on purpose: non-power-of-two textures (not a provable problem on today's mobile
   GPUs) and unused alpha channels (needs decoding every image; maybe later, measured first)
 - [x] Regression checks between two versions of a project: `kebitx compare <before> <after>`

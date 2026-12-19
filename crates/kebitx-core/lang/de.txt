@@ -465,3 +465,78 @@ Zeigt jedes Modell in 3D und jede Textur, Pixel für Pixel.
 Ziehen zum Drehen, Mausrad zum Zoomen
 Modelle und Texturen konnten nicht aufgelistet werden
 Gezeigt mit der einzigen gleichnamigen Textur
+Abspielen
+Pause
+Animationen
+In Ruhe
+Das weiß nur das Spiel, hier zählt es als 0: {0}
+Gezeigt wie jemand, der geht.
+flacher Gegenstand
+Der Code des Spiels zeichnet es: Es hat keine eigene Form
+Es hat keine eigene Form: Andere übernehmen, was es sagt
+1 Würfel
+Wie im Spiel
+Geht
+Als Liste zeigen
+Als Bilder zeigen
+Was tut es?
+Baby
+Schleicht
+Sitzt
+Schläft
+Schwimmt
+Reitet
+Wütend
+Am Boden
+Gleitet
+Lädt auf
+Steht
+Hat ein Ziel
+Seine Form steht im Code des Spiels oder der Mod
+Sein Code sagt nicht, welche Textur: Diese trägt seinen Namen
+Blinzelt
+Trägt einen Block
+Wirkt einen Zauber
+Feiert
+Aufgeladen
+Tanzt
+Verzögerter Angriff
+Frisst
+Erste Person
+Grast
+Hält links
+Hält rechts
+Geteilter Bildschirm waagerecht
+Im Wasser
+Interessiert
+Unverwundbar
+Gegenstand ausgerüstet
+Springt
+Legt Eier
+Schwebt
+Figur im Inventar
+Trägt Eier
+Ruht
+Brüllt
+Verängstigt
+Schüttelt sich trocken
+Lauert
+Betäubt
+Virtuelle Realität
+Geteilter Bildschirm senkrecht
+Schwingt den Speer
+Kann Nahe verletzen
+Hat einen Reiter
+Biss
+Bewegung des Umhangs
+Ladung
+Schwimmzug linker Arm
+Schwimmzug linker Arm
+Schwimmzug rechter Arm
+Schwimmzug rechter Arm
+Liegt
+Sitzhaltung
+Anschwellen
+Schwimmen
+Waagerechte Größe
+Senkrechte Größe

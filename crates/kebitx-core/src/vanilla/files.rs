@@ -78,6 +78,39 @@ pub fn map_files<T: Send>(
     map_files_in(install, PackKind::Resource, wanted, f)
 }
 
+/// One file of the resource packs, by its path in them in small letters: the newest there is.
+pub fn read_one(install: &Path, rel: &str) -> Option<Vec<u8>> {
+    let (folder, _) = rel.rsplit_once('/')?;
+    if rel.split('/').any(|p| p == "..") {
+        return None;
+    }
+    let full = |b: &Vec<u8>| !b.is_empty();
+    ordered_layers(install).iter().rev().find_map(|layer| {
+        crate::filesystem::read_limited(&layer.join(rel), crate::filesystem::MAX_ASSET_BYTES)
+            .ok()
+            .filter(full)
+            .or_else(|| {
+                // a bundle may stand for this folder, or for one this is in
+                folder
+                    .match_indices('/')
+                    .map(|(i, _)| i)
+                    .chain([folder.len()])
+                    .find_map(|end| {
+                        let bundle = layer
+                            .join("__brarchive")
+                            .join(format!("{}.brarchive", &folder[..end]));
+                        let inner = rel[end + 1..].to_string();
+                        let archive = bundle.is_file().then(|| Brarchive::open(&bundle).ok())??;
+                        archive
+                            .read_matching(|n| n.eq_ignore_ascii_case(&inner))
+                            .pop()
+                            .map(|(_, b)| b)
+                    })
+                    .filter(full)
+            })
+    })
+}
+
 /// `map_files` over either stack.
 pub fn map_files_in<T: Send>(
     install: &Path,

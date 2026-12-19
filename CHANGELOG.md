@@ -7,6 +7,36 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.11.0] - 2026-12-19
+
+### Added
+
+- **Models move, and play all they play at once, as in the game.** In **Models and textures** each Bedrock creature is seen
+  alive: its scripts, its controllers and how much of each animation shows are worked out by kebitx, Molang included. What
+  only the game knows can be said with a press: walking, sneaking, sitting, a baby, angry. Each animation can be seen by
+  itself too, paused, and gone through.
+- **Java's models in 3D.** Blocks and items, from a folder or straight from a `.jar` or `.zip`, with their parents from the
+  installed game, flat items with their edges, and textures that move as their `.mcmeta` says.
+- **And Java's creatures, which are in no file.** kebitx runs the little of the game's code that builds them, and has their
+  exact shape, their animations and the texture their renderer names: 360 models of Java 26.3, zombies to the warden, and
+  those a mod builds the same way. They walk and stand as the game's own formulas move them, worked out moment by moment. A resource pack shows the game's creatures as it paints them. GeckoLib's models are there
+  too. It needs a game whose code has its names: 26.1 or newer.
+- **The gallery in pictures,** drawn as they come into sight, or as a list; and worlds and packs with their own picture on the
+  first screen. Worlds' are JPEG, which kebitx now reads by itself.
+- `kebitx_view_animations`, `kebitx_view_put`, `kebitx_view_asks` and `kebitx_view_say` in the C ABI.
+
+### Changed
+
+- A model is drawn on every core, some lines at a time.
+- Where a pack uses a texture of the game's, the model is shown with it; of several textures one over the other, with the
+  one that paints most.
+
+### Fixed
+
+- Java models of 26.x that say more than a name of a texture (`"sprite"`) lost it when converted to Bedrock.
+- A face with no `uv_size` has its own size, as the game's arrow: it was left out.
+- A bone that says no cubes shows those of the model it inherits from, also from another file: armours were empty.
+
 ## [2.10.0] - 2026-12-18
 
 ### Added
@@ -633,7 +663,8 @@ packs and mods to Bedrock. It is written in Rust with the standard library only.
 - Java shaders have no general Bedrock equivalent.
 - The tests were run on Windows by the author. Linux and macOS are covered by CI.
 
-[Unreleased]: https://github.com/Brashkie/kebitx/compare/v2.10.0...HEAD
+[Unreleased]: https://github.com/Brashkie/kebitx/compare/v2.11.0...HEAD
+[2.11.0]: https://github.com/Brashkie/kebitx/compare/v2.10.0...v2.11.0
 [2.10.0]: https://github.com/Brashkie/kebitx/compare/v2.9.0...v2.10.0
 [2.9.0]: https://github.com/Brashkie/kebitx/compare/v2.8.0...v2.9.0
 [2.8.0]: https://github.com/Brashkie/kebitx/compare/v2.7.0...v2.8.0

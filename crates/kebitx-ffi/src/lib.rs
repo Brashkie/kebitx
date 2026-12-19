@@ -23,6 +23,10 @@
 //! char*       kebitx_gallery(path, progress, user); // every model and texture, to look at
 //! void*       kebitx_view_open(const char* view);   // one of them, or what a finding points at
 //! void        kebitx_view_draw(v, flat, turn, tilt, zoom, ground, pixels, w, h);
+//! char*       kebitx_view_animations(const void* v); // what can move it
+//! void        kebitx_view_put(v, animation, seconds); // as one of them puts it at a moment
+//! char*       kebitx_view_asks(const void* v); // what can be said of it: is it sneaking?
+//! void        kebitx_view_say(v, name, value);
 //! void        kebitx_view_close(void* v);
 //! int         kebitx_set_language(const char* code); // what reports say from now on
 //! const char* kebitx_languages(void);           // static: every code and name
@@ -41,6 +45,7 @@ pub mod places;
 pub mod project;
 pub mod repair;
 pub mod visual;
+mod visual_java;
 pub mod world;
 
 use kebitx_core::analyze::{
@@ -173,7 +178,8 @@ pub unsafe extern "C" fn kebitx_repair_undo(backup: *const c_char) -> *mut c_cha
 }
 
 /// The packs, worlds and mods folders on this computer: a JSON report with one
-/// note per place, as `what\tname\tpath`. A `what` of `Shortcut` is a game folder
+/// note per place, as `what\tname\tpath`, and after them `\t\tview` when it has a
+/// picture, for `kebitx_view_open`. A `what` of `Shortcut` is a game folder
 /// to browse from, not to analyse. NULL if the engine panicked.
 #[no_mangle]
 pub extern "C" fn kebitx_places() -> *mut c_char {
@@ -348,7 +354,7 @@ pub unsafe extern "C" fn kebitx_gallery(
 }
 
 /// Opens what a finding or a row of `kebitx_gallery` says can be seen. `what`, unless NULL, is told
-/// what there is: 1 a model, 2 an image, 3 both. NULL if it cannot be shown. To be closed with
+/// what there is: 1 a model, 2 an image, 3 both, and 4 more if its textures move by themselves. NULL if it cannot be shown. To be closed with
 /// `kebitx_view_close`.
 ///
 /// # Safety
@@ -359,15 +365,93 @@ pub unsafe extern "C" fn kebitx_view_open(view: *const c_char, what: *mut c_int)
     let Some(key) = (unsafe { text_of(view) }) else {
         return std::ptr::null_mut();
     };
-    let Ok(Some(view)) = catch_unwind(|| View::open(&key)) else {
+    let open = || {
+        // creatures of Java are in code, which the core does not read
+        if key.starts_with("mob|") {
+            visual_java::open(&key)
+        } else {
+            View::open(&key)
+        }
+    };
+    let Ok(Some(view)) = catch_unwind(open) else {
         return std::ptr::null_mut();
     };
     if !what.is_null() {
-        let there = c_int::from(view.has_model()) | c_int::from(view.has_image()) << 1;
+        let there = c_int::from(view.has_model())
+            | c_int::from(view.has_image()) << 1
+            | c_int::from(view.flickers()) << 2;
         // SAFETY: not NULL, and the caller guarantees the rest.
         unsafe { *what = there };
     }
     Box::into_raw(Box::new(view))
+}
+
+/// What can move it, a line each: `name\tseconds\trepeats\twalks\tneeds`. 0 seconds: it has no end.
+/// `repeats` and `walks` (it is of one who walks) are 0 or 1, and `repeats` 2 for the first when it is
+/// all its entity plays at once, as in the game; `needs`, what only the game knows and
+/// counts as 0 here, with commas between. Empty when nothing moves it. To be freed with
+/// `kebitx_string_free`.
+///
+/// # Safety
+/// `v` as in `kebitx_view_draw`.
+#[no_mangle]
+pub unsafe extern "C" fn kebitx_view_animations(v: *const View) -> *mut c_char {
+    if v.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: not NULL, and the caller guarantees the rest.
+    let view = unsafe { &*v };
+    out(catch_unwind(AssertUnwindSafe(|| Some(view.animations()))))
+}
+
+/// Puts it as its animation number `animation` does, `seconds` after it began; with -1, at rest. Its
+/// textures, if they move, go on with the time too.
+///
+/// # Safety
+/// `v` as in `kebitx_view_draw`, which must not be drawing it.
+#[no_mangle]
+pub unsafe extern "C" fn kebitx_view_put(v: *mut View, animation: c_int, seconds: f64) {
+    if v.is_null() {
+        return;
+    }
+    // SAFETY: not NULL, and the caller guarantees the rest.
+    let view = unsafe { &mut *v };
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        view.put(usize::try_from(animation).ok(), seconds)
+    }));
+}
+
+/// What can be said of one when all plays at once, a line each: `query.is_sneaking\t0`, its name and
+/// what is said now. `query.is_moving` is whether it walks. To be freed with `kebitx_string_free`.
+///
+/// # Safety
+/// `v` as in `kebitx_view_draw`.
+#[no_mangle]
+pub unsafe extern "C" fn kebitx_view_asks(v: *const View) -> *mut c_char {
+    if v.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: not NULL, and the caller guarantees the rest.
+    let view = unsafe { &*v };
+    out(catch_unwind(AssertUnwindSafe(|| Some(view.asks()))))
+}
+
+/// Says one of them: 1 is yes, and 0 no. What is not asked is no harm.
+///
+/// # Safety
+/// `v` as in `kebitx_view_put`; `name` as the `path` of `kebitx_report`.
+#[no_mangle]
+pub unsafe extern "C" fn kebitx_view_say(v: *mut View, name: *const c_char, value: f64) {
+    // SAFETY: passed on with the caller's guarantee.
+    let Some(name) = (unsafe { text_of(name) }) else {
+        return;
+    };
+    if v.is_null() {
+        return;
+    }
+    // SAFETY: not NULL, and the caller guarantees the rest.
+    let view = unsafe { &mut *v };
+    let _ = catch_unwind(AssertUnwindSafe(|| view.say(&name, value)));
 }
 
 /// Draws it in `pixels`, `w` by `h` of 0xRRGGBB, over `ground`: the model turned by `turn` and `tilt`
@@ -865,7 +949,8 @@ fn java_report(root: &Path, go: Progress) -> Option<String> {
     use kebitx_java::describe::{code_line, finding_line};
     use kebitx_java::Kind;
     let src = kebitx_java::Source::open(root).ok()?;
-    let kind = kebitx_java::analyze::kind_of(&src, &src.files());
+    let files = src.files();
+    let kind = kebitx_java::analyze::kind_of(&src, &files);
     let jar =
         kebitx_java::JavaAssets::discover().and_then(|j| kebitx_java::analyze::game_for(&j, &kind));
     if !go(tr("Analysing"), 0, 1) {
@@ -909,7 +994,13 @@ fn java_report(root: &Path, go: Progress) -> Option<String> {
             summary,
             problems,
             notes,
-            extra: vec![("convert".to_string(), Json::Bool(true))],
+            extra: vec![
+                ("convert".to_string(), Json::Bool(true)),
+                (
+                    "gallery".to_string(),
+                    Json::Bool(visual_java::has_any(&files)),
+                ),
+            ],
         }
         .json(root),
     )

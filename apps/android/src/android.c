@@ -412,7 +412,7 @@ static void settle(void) {
         snprintf(said, sizeof(said), "%s", ui_header());
         LOG("says: %s", said);
     }
-    int every = !app.window ? 0 : ui_moving() ? 16 : ui_busy() ? 60 : 0;
+    int every = !app.window ? 0 : ui_wait();
     if (every == app.every) return;
     app.every = every;
     struct itimerspec when = {{0, every * 1000000L}, {0, every * 1000000L}};

@@ -11,11 +11,12 @@ use kebitx_core::json::{self, Json};
 use kebitx_core::manifest::{pack_at, world_packs, Pack, PackKind};
 use kebitx_core::optimize::{self, OptIssue};
 use kebitx_core::par::par_map;
-use kebitx_core::parser::model::parse_models;
+use kebitx_core::parser::model::{parse_models, ModelDef};
+use kebitx_core::vanilla::files::map_files;
 use kebitx_core::vanilla::VanillaCatalog;
-use kebitx_core::view::{image_key, model_key};
+use kebitx_core::view::{image_key, model_key, moving_key, painted};
 use kebitx_java::modset::Progress;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Something that looks wrong, or that explains how something looks.
@@ -106,10 +107,21 @@ fn short(path: &str) -> &str {
 
 fn of_graphics(i: &GraphicsIssue, images: &HashMap<String, PathBuf>) -> (Confidence, Sight) {
     let mut view = String::new();
-    let image_of = |geometry: &String| {
+    let image_of = |geometry: &str| {
         images
             .get(&geometry.to_ascii_lowercase())
-            .map(PathBuf::as_path)
+            .map(|i| i.display().to_string())
+    };
+    let show = |model: &Path, geometry: &str, image: Option<&Path>, cubes: &[usize]| {
+        let image = image
+            .map(|i| i.display().to_string())
+            .or_else(|| image_of(geometry));
+        model_key(
+            &model.display().to_string(),
+            geometry,
+            image.as_deref(),
+            cubes,
+        )
     };
     let bone_of = |bone: &String| tf("Bone: {0}", &[bone]);
     let (what, places) = match i {
@@ -122,7 +134,7 @@ fn of_graphics(i: &GraphicsIssue, images: &HashMap<String, PathBuf>) -> (Confide
             model,
             ..
         } => {
-            view = model_key(model, geometry, image_of(geometry), which);
+            view = show(model, geometry, None, which);
             (
                 tf(
                     "{0}: {1} cube(s) show what is outside their image",
@@ -140,7 +152,7 @@ fn of_graphics(i: &GraphicsIssue, images: &HashMap<String, PathBuf>) -> (Confide
             model,
             picture,
         } => {
-            view = model_key(model, geometry, Some(picture), &[]);
+            view = show(model, geometry, Some(picture), &[]);
             let mut places = vec![texture.clone(), geometry.clone()];
             places.extend(entities.iter().cloned());
             (
@@ -198,7 +210,7 @@ fn of_graphics(i: &GraphicsIssue, images: &HashMap<String, PathBuf>) -> (Confide
             which,
             model,
         } => {
-            view = model_key(model, geometry, image_of(geometry), which);
+            view = show(model, geometry, None, which);
             (
                 tf("{0}: {1} cube(s) inside out", &[geometry, cubes]),
                 vec![file.clone(), bone_of(bone)],
@@ -214,7 +226,7 @@ fn of_graphics(i: &GraphicsIssue, images: &HashMap<String, PathBuf>) -> (Confide
             model,
             picture,
         } => {
-            view = model_key(model, geometry, Some(picture), which);
+            view = show(model, geometry, Some(picture), which);
             (
                 tf(
                     "{0}: {1} pair(s) of faces fight for the same place",
@@ -232,7 +244,7 @@ fn of_graphics(i: &GraphicsIssue, images: &HashMap<String, PathBuf>) -> (Confide
             model,
             picture,
         } => {
-            view = model_key(model, geometry, Some(picture), which);
+            view = show(model, geometry, Some(picture), which);
             (
                 tf(
                     "{0}: {1} of {2} cubes have nothing painted",
@@ -251,7 +263,7 @@ fn of_graphics(i: &GraphicsIssue, images: &HashMap<String, PathBuf>) -> (Confide
             asked,
             image,
         } => {
-            view = image_key(image);
+            view = image_key(&image.display().to_string());
             (
                 tf(
                     "{0}: asks for {1} frames, and the image has {2}",
@@ -307,7 +319,7 @@ fn of_size(packs: &[Pack], i: &OptIssue) -> (Confidence, Sight) {
         packs
             .iter()
             .find(|p| p.folder == pack)
-            .map(|p| image_key(&p.root.join(path)))
+            .map(|p| image_key(&p.root.join(path).display().to_string()))
             .unwrap_or_default()
     };
     let (what, place, view) = match i {
@@ -383,6 +395,9 @@ pub(crate) fn has_any(packs: &[Pack]) -> bool {
 /// Every model and texture of a pack or a world: a report with a note for each, as
 /// `what\tname\tsize\twhere\tview`.
 pub(crate) fn gallery(root: &Path, go: Progress) -> Option<String> {
+    if kebitx_java::is_java(root) {
+        return crate::visual_java::gallery(root, go);
+    }
     if !root.is_dir() {
         return None;
     }
@@ -395,8 +410,17 @@ pub(crate) fn gallery(root: &Path, go: Progress) -> Option<String> {
         .filter(|p| p.manifest.kind == PackKind::Resources)
         .collect();
     let catalog = VanillaCatalog::discover().unwrap_or_else(VanillaCatalog::empty);
-    let textures = graphics::pairs_in(&packs, &catalog).textures();
+    let textures = graphics::pairs_in(&packs, &catalog).all_textures();
+    let moves = graphics::moves_in(&packs, &catalog);
     let images = graphics::images_of(&rps);
+    // a texture of the game's, when no pack has another in its place
+    let of_game = |stem: &str| {
+        ["png", "tga"]
+            .iter()
+            .map(|e| format!("{stem}.{e}"))
+            .find(|f| catalog.has_texture(f))
+            .map(|f| format!("game!/{f}"))
+    };
     let same_name = by_name(&images);
     let place = |p: &Pack, f: &Path| {
         let rel = f.strip_prefix(&p.root).unwrap_or(f).to_string_lossy();
@@ -406,17 +430,39 @@ pub(crate) fn gallery(root: &Path, go: Progress) -> Option<String> {
         .iter()
         .flat_map(|p| discover_models(&p.root).into_iter().map(move |f| (*p, f)))
         .collect();
-    let models = par_map(&files, |(p, f)| {
+    let found = par_map(&files, |(_, f)| {
         let root = kebitx_core::snapshot::read_to_string(f)
             .ok()
             .and_then(|s| json::parse(&s).ok());
-        let found = root.map(|r| parse_models(&r)).unwrap_or_default();
+        root.map(|r| parse_models(&r)).unwrap_or_default()
+    });
+    let line = family(&files, &found, &catalog);
+    let each: Vec<(&(&Pack, PathBuf), &Vec<ModelDef>)> = files.iter().zip(&found).collect();
+    let models = par_map(&each, |((p, f), found)| {
         let lines: Vec<String> = found
             .iter()
             .map(|m| {
-                let texture = textures.get(&m.identifier.to_ascii_lowercase());
-                let mut image = texture.and_then(|t| images.get(&asset_stem(t)));
+                let place_of = |t: &String| {
+                    let stem = asset_stem(t);
+                    let own = images.get(&stem).map(|i| i.display().to_string());
+                    own.or_else(|| of_game(&stem))
+                };
+                let all = textures.get(&m.identifier.to_ascii_lowercase());
+                let all = all.map(Vec::as_slice).unwrap_or_default();
+                // of several, one over the other, the one that paints most
+                let texture = if all.len() < 2 {
+                    all.first()
+                } else {
+                    let much = |t: &&String| place_of(t).map_or(0, |p| painted(&p));
+                    all.iter().rev().max_by_key(much)
+                };
+                let mut image = texture.and_then(place_of);
                 let cubes: usize = m.bones.iter().map(|b| b.cubes.len()).sum();
+                // what it inherits is not counted here
+                let size = match (cubes, &m.parent) {
+                    (0, Some(_)) => String::new(),
+                    _ => cubes_of(cubes),
+                };
                 let mut about = match texture {
                     Some(t) => t.clone(),
                     None => tr("Its texture is chosen while playing, or by a block").to_string(),
@@ -425,7 +471,8 @@ pub(crate) fn gallery(root: &Path, go: Progress) -> Option<String> {
                     // not proof, and said so: only to see it with colours
                     let name = m.identifier.to_ascii_lowercase();
                     let name = name.rsplit('.').next().unwrap_or(&name);
-                    image = same_name.get(name).copied().flatten();
+                    let same = same_name.get(name).copied().flatten();
+                    image = same.map(|i| i.display().to_string());
                     if image.is_some() {
                         about = format!(
                             "{about}\x1f{}",
@@ -433,12 +480,17 @@ pub(crate) fn gallery(root: &Path, go: Progress) -> Option<String> {
                         );
                     }
                 }
+                let file = line(m, &f.display().to_string());
+                let mut view = model_key(&file, &m.identifier, image.as_deref(), &[]);
+                if let Some(moves) = moves.get(&m.identifier.to_ascii_lowercase()) {
+                    view = moving_key(&view, moves);
+                }
                 note(
                     "Model",
                     &m.identifier,
-                    &tf("{0} cubes", &[&cubes]),
+                    &size,
                     &format!("{}\x1f{about}", place(p, f)),
-                    &model_key(f, &m.identifier, image.map(PathBuf::as_path), &[]),
+                    &view,
                 )
             })
             .collect();
@@ -467,7 +519,7 @@ pub(crate) fn gallery(root: &Path, go: Progress) -> Option<String> {
             &name,
             &format!("{} × {}", info.width, info.height),
             &place(p, f),
-            &image_key(f),
+            &image_key(&f.display().to_string()),
         ))
     });
     let mut notes: Vec<String> = models.into_iter().flatten().collect();
@@ -475,7 +527,72 @@ pub(crate) fn gallery(root: &Path, go: Progress) -> Option<String> {
     notes.sort_by_key(|n| n.to_lowercase());
     let mut pictures: Vec<String> = pictures.into_iter().flatten().collect();
     pictures.sort_by_key(|n| n.to_lowercase());
-    let lines = Lines {
+    Some(gallery_lines(models, notes, pictures).json(root))
+}
+
+/// The files a model is in: its own and, when it takes bones from the models of others, theirs.
+fn family(
+    files: &[(&Pack, PathBuf)],
+    found: &[Vec<ModelDef>],
+    catalog: &VanillaCatalog,
+) -> impl Fn(&ModelDef, &str) -> String + Sync {
+    let mut known: HashMap<String, (String, Option<String>)> = HashMap::new();
+    let mut add = |models: &[ModelDef], file: String| {
+        for m in models {
+            let about = || {
+                (
+                    file.clone(),
+                    m.parent.as_ref().map(|p| p.to_ascii_lowercase()),
+                )
+            };
+            known
+                .entry(m.identifier.to_ascii_lowercase())
+                .or_insert_with(about);
+        }
+    };
+    for ((_, f), models) in files.iter().zip(found) {
+        add(models, f.display().to_string());
+    }
+    let there: HashSet<String> = found
+        .iter()
+        .flatten()
+        .map(|m| m.identifier.to_ascii_lowercase())
+        .collect();
+    let of_game = |m: &ModelDef| {
+        let parent = m.parent.as_ref();
+        parent.is_some_and(|p| !there.contains(&p.to_ascii_lowercase()) && catalog.has_geometry(p))
+    };
+    if found.iter().flatten().any(of_game) {
+        let all = kebitx_core::vanilla::install_dir().map(|install| {
+            let is_one = |rel: &str| rel.starts_with("models/");
+            map_files(&install, is_one, |_, bytes| {
+                let root = json::parse(std::str::from_utf8(bytes).ok()?).ok()?;
+                Some(parse_models(&root))
+            })
+        });
+        for (rel, models) in all.into_iter().flatten() {
+            add(&models, format!("game!/{rel}"));
+        }
+    }
+    move |m, own| {
+        let mut out = vec![own.to_string()];
+        let mut parent = m.parent.as_ref().map(|p| p.to_ascii_lowercase());
+        for _ in 0..32 {
+            let Some((file, next)) = parent.and_then(|p| known.get(&p)) else {
+                break;
+            };
+            if !out.contains(file) {
+                out.push(file.clone());
+            }
+            parent = next.clone();
+        }
+        out.join("*")
+    }
+}
+
+/// The report of a gallery: its models, and then its textures.
+pub(crate) fn gallery_lines(models: usize, notes: Vec<String>, pictures: Vec<String>) -> Lines {
+    Lines {
         kind: tr("Models and textures").to_string(),
         broken: 0,
         summary: vec![
@@ -488,8 +605,7 @@ pub(crate) fn gallery(root: &Path, go: Progress) -> Option<String> {
             ("world_view".to_string(), Json::Bool(true)),
             ("gallery".to_string(), Json::Bool(true)),
         ],
-    };
-    Some(lines.json(root))
+    }
 }
 
 /// Images by the last part of their name; `None` for a name more than one has.
@@ -504,7 +620,15 @@ fn by_name(images: &HashMap<String, PathBuf>) -> HashMap<&str, Option<&PathBuf>>
     out
 }
 
-fn note(what: &str, name: &str, size: &str, more: &str, view: &str) -> String {
+pub(crate) fn cubes_of(n: usize) -> String {
+    if n == 1 {
+        tr("1 cube").to_string()
+    } else {
+        tf("{0} cubes", &[&n])
+    }
+}
+
+pub(crate) fn note(what: &str, name: &str, size: &str, more: &str, view: &str) -> String {
     let clean = |s: &str| s.replace(['\t', '\n'], " ");
     format!(
         "{what}\t{}\t{}\t{}\t{}",

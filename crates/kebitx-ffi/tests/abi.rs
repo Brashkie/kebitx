@@ -200,8 +200,13 @@ fn places_is_a_report_whatever_this_computer_has() {
     let r = json::parse(&text).expect("valid JSON");
     assert_eq!(r.get("kind").and_then(Json::as_str), Some("Places"));
     for line in r.get("notes").and_then(Json::as_array).unwrap() {
-        let parts: Vec<&str> = line.as_str().unwrap().splitn(3, '\t').collect();
-        assert_eq!(parts.len(), 3, "{line:?}");
+        // and its picture, when it has one
+        let parts: Vec<&str> = line.as_str().unwrap().split('\t').collect();
+        assert!(matches!(parts.len(), 3 | 5), "{line:?}");
+        assert!(
+            parts.get(4).is_none_or(|v| v.starts_with("image|")),
+            "{line:?}"
+        );
         assert!(Path::new(parts[2]).exists(), "{line:?}");
     }
 }
@@ -639,7 +644,10 @@ fn a_java_world_is_told_apart_and_can_be_read() {
 /// A view opened, drawn and closed as C would; and what is not one, refused.
 #[test]
 fn a_model_is_listed_opened_drawn_and_closed() {
-    use kebitx_ffi::{kebitx_gallery, kebitx_view_close, kebitx_view_draw, kebitx_view_open};
+    use kebitx_ffi::{
+        kebitx_gallery, kebitx_string_free, kebitx_view_animations, kebitx_view_asks,
+        kebitx_view_close, kebitx_view_draw, kebitx_view_open, kebitx_view_put, kebitx_view_say,
+    };
     let c = CString::new(fixture("world_graphics/rp")).unwrap();
     // SAFETY: a valid string, and no callback.
     let list = unsafe { answer(kebitx_gallery(c.as_ptr(), None, std::ptr::null_mut())) };
@@ -669,6 +677,20 @@ fn a_model_is_listed_opened_drawn_and_closed() {
             48,
         );
         assert!(pixels.iter().any(|p| *p != 0x0011_2233));
+        // none of its own: asking for one, or for a moment that is none, is no harm
+        let moves = kebitx_view_animations(view);
+        assert!(!moves.is_null());
+        kebitx_string_free(moves);
+        kebitx_view_put(view, 0, 1.0);
+        kebitx_view_put(view, -1, f64::NAN);
+        assert!(kebitx_view_animations(std::ptr::null()).is_null());
+        kebitx_view_put(std::ptr::null_mut(), 0, 0.0);
+        let asks = kebitx_view_asks(view);
+        assert!(!asks.is_null());
+        kebitx_string_free(asks);
+        kebitx_view_say(view, key.as_ptr(), 1.0);
+        kebitx_view_say(view, std::ptr::null(), 1.0);
+        kebitx_view_say(std::ptr::null_mut(), key.as_ptr(), 1.0);
         // nothing to draw on
         kebitx_view_draw(view, 1, 0.0, 0.0, 1.0, 0, pixels.as_mut_ptr(), 0, -1);
         kebitx_view_close(view);

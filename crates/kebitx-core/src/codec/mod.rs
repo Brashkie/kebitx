@@ -8,6 +8,7 @@
 mod deflate;
 pub mod inflate;
 pub use deflate::deflate;
+pub mod jpeg;
 pub mod png;
 pub mod tga;
 pub mod zip;

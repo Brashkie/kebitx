@@ -15,8 +15,10 @@ pub mod meta;
 pub mod mixin;
 pub mod modset;
 pub mod repair;
+pub mod shape;
 pub mod source;
 pub mod version;
+mod vm;
 
 pub use analyze::{analyze, Finding, JavaReport, Kind};
 pub use game::{JavaAssets, JavaJar};

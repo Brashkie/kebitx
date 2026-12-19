@@ -757,7 +757,7 @@ as the specification allows; 41 of Bedrock's own textures needed one or the othe
 the game's PNGs, those 41 included, it gives the same RGBA pixels as javax.imageio, the JDK's
 own decoder.
 
-`cargo test --workspace` shows 364 green (in the pure and the native build) (plus the Zig consumer's own `zig build test`), among them the core's fixture tests, the repair tests, the migration tests and the builder's
+`cargo test --workspace` shows 385 green (in the pure and the native build) (plus the Zig consumer's own `zig build test`), among them the core's fixture tests, the repair tests, the migration tests and the builder's
 end-to-end tests (a real filter program, every export target, the safety rule). Fixture tests use an **empty** vanilla
 catalog, or a fake install built from `fixtures/fake_install`, so their verdict does not
 depend on which Minecraft is installed on the machine. That is also why `horse_pack_broken` is
@@ -958,7 +958,8 @@ puts everything on the clipboard, to paste anywhere, **Show folder** opens it in
 **What looks wrong** in models and textures has its own place in the list: UVs outside the image, stretched textures, faces
 that flicker, cubes inside out or with nothing painted, animations that move nothing. Choose one and it is drawn beside
 the list: drag to turn it, wheel to zoom, and what is wrong is in red; **2D** shows its texture and what those cubes
-take of it. **Models and textures** lists everything a pack or a world has, to be looked at the same way. What is drawn
+take of it. **Models and textures** lists everything a pack, a world or a Java mod has, to be looked at the same way; Bedrock's
+creatures alive, with all they play at once in the game, and Java's, whose shape is taken from the game's own code. What is drawn
 is the model at rest: an animation may move it in the game.
 
 **Convert** makes a copy of a world for the other edition, as `kebitx convert` does. It asks first, and

@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 pub mod analyze;
+pub mod animation;
 pub mod behavior;
 pub mod codec;
 pub mod compat;
@@ -22,9 +23,12 @@ pub mod graph;
 pub mod graphics;
 pub mod i18n;
 pub mod image;
+pub mod java_model;
 pub mod json;
 pub mod manifest;
 pub mod mesh;
+pub mod mix;
+pub mod molang;
 pub mod nbt;
 pub mod optimize;
 pub mod par;

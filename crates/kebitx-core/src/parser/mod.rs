@@ -84,6 +84,11 @@ fn declared(desc: &Json) -> ClientEntityDecl {
     }
     if let Some(arr) = desc.get("animation_controllers").and_then(Json::as_array) {
         for item in arr {
+            // one with no short name is called as it is
+            if let Some(s) = item.as_str() {
+                let own = (s.to_string(), s.to_string());
+                decl.animation_controllers.push(own);
+            }
             if let Some(obj) = item.as_object() {
                 for (k, val) in obj {
                     if let Some(s) = val.as_str() {

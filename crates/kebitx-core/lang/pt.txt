@@ -465,3 +465,78 @@ Mostra cada modelo em 3D e cada textura, pixel a pixel.
 Arraste para girar, roda para aproximar
 Não foi possível listar os modelos e texturas
 Mostrado com a única textura do mesmo nome
+Reproduzir
+Pausar
+Animações
+Em repouso
+Só o jogo sabe isto, e aqui conta como 0: {0}
+Mostrado como alguém que caminha.
+item plano
+O código do jogo o desenha: não tem forma própria
+Não tem forma própria: outros usam o que ele diz
+1 cubo
+Como no jogo
+Caminhando
+Ver como lista
+Ver com imagens
+O que está fazendo?
+Bebê
+Agachado
+Sentado
+Dormindo
+Nadando
+Montado
+Com raiva
+No chão
+Planando
+Carregando
+De pé
+Tem alvo
+Sua forma está no código do jogo ou do mod
+Seu código não diz qual textura usa: esta tem seu nome
+Piscando
+Carregando um bloco
+Lançando um feitiço
+Comemorando
+Carregado
+Dançando
+Ataque com atraso
+Comendo
+Primeira pessoa
+Pastando
+Segura com a esquerda
+Segura com a direita
+Tela dividida horizontal
+Na água
+Interessado
+Invulnerável
+Item equipado
+Pulando
+Botando ovos
+Levitando
+Boneco do inventário
+Com ovos
+Descansando
+Rugindo
+Assustado
+Sacudindo a água
+Espreitando
+Atordoado
+Com realidade virtual
+Tela dividida vertical
+Brandindo a lança
+Pode ferir quem está perto
+Com cavaleiro
+Mordida
+Movimento da capa
+Carga
+Nado do braço esquerdo
+Nado do braço esquerdo
+Nado do braço direito
+Nado do braço direito
+Deitado
+Quanto se senta
+Inchaço
+Nado
+Escala horizontal
+Escala vertical

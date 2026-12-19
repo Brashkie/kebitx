@@ -601,13 +601,14 @@ static void settle(void) {
         DestroyWindow(app.window);
         return;
     }
-    int busy = ui_busy();
-    if (busy != app.ticking) {
+    int wait = ui_wait();
+    if (wait != app.ticking) {
         BOOL moves = TRUE;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &moves, 0);
-        if (busy && moves && !app.capture_to) SetTimer(app.window, TIMER_TICK, 33, NULL);
-        if (!busy) KillTimer(app.window, TIMER_TICK);
-        app.ticking = busy;
+        /* what someone plays moves for who wants the window still too */
+        if (wait && (moves || !ui_busy()) && !app.capture_to) SetTimer(app.window, TIMER_TICK, (UINT)wait, NULL);
+        else KillTimer(app.window, TIMER_TICK);
+        app.ticking = wait;
     }
     if (!ui_dirty()) return;
     paint_frame();

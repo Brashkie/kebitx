@@ -15,6 +15,7 @@
 //! expressions are not paired, and neither is a controller with `uv_anim`
 //! (a flipbook strip of 75 frames is 75 times taller on purpose).
 
+use crate::animation;
 use crate::filesystem::{
     all_files, asset_stem, discover_animation_files, discover_entities, discover_models,
     discover_render_controllers, json_files,
@@ -29,7 +30,9 @@ use crate::parser::render_controller::{classify, Slot, SlotRef};
 use crate::parser::{parse_attachable, parse_client_entity, ClientEntityDecl};
 use crate::pixels;
 use crate::registry::controller::ControllerRegistry;
+use crate::vanilla::files::map_files;
 use crate::vanilla::VanillaCatalog;
+use crate::view::{Move, Moves};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -731,6 +734,97 @@ pub fn images_of(rps: &[&Pack]) -> HashMap<String, PathBuf> {
     images
 }
 
+/// What moves each model (in small letters): the animations the first entity or attachable
+/// that can show it names, of these packs or of the game, and that entity's file.
+pub fn moves_in(packs: &[Pack], catalog: &VanillaCatalog) -> HashMap<String, Moves> {
+    let roots: Vec<&Path> = packs
+        .iter()
+        .filter(|p| p.manifest.kind == PackKind::Resources)
+        .map(|p| p.root.as_path())
+        .collect();
+    let of_each = |find: &dyn Fn(&Path) -> Vec<PathBuf>| -> Vec<PathBuf> {
+        roots.iter().flat_map(|r| find(r)).collect()
+    };
+    let mut files = of_each(&discover_entities);
+    files.extend(of_each(&|r| json_files(&r.join("attachables"))));
+    let decls = par_map(&files, |f| {
+        let text = crate::snapshot::read_to_string(f).ok()?;
+        parse_client_entity(&text)
+            .ok()
+            .or_else(|| parse_attachable(&text))
+    });
+    let animations = of_each(&discover_animation_files);
+    let there = par_map(&animations, |f| {
+        crate::snapshot::read_to_string(f)
+            .map(|t| animation::named(&t))
+            .unwrap_or_default()
+    });
+    let mut places: HashMap<String, String> = HashMap::new();
+    for (f, ids) in animations.iter().zip(there) {
+        for id in ids {
+            let place = || f.display().to_string();
+            places.entry(id.to_ascii_lowercase()).or_insert_with(place);
+        }
+    }
+    let wanted = |d: &&ClientEntityDecl| !d.geometry.is_empty();
+    let all = || decls.iter().flatten().filter(wanted);
+    let of_game = |id: &String| {
+        !places.contains_key(&id.to_ascii_lowercase())
+            && (catalog.has_animation(id) || catalog.has_animation_controller(id))
+    };
+    let ids = |d: &ClientEntityDecl| {
+        let controllers = d.animation_controllers.iter().map(|(_, id)| id.clone());
+        d.animations
+            .values()
+            .cloned()
+            .chain(controllers)
+            .collect::<Vec<_>>()
+    };
+    if all().any(|d| ids(d).iter().any(of_game)) {
+        let found = crate::vanilla::install_dir().map(|install| {
+            let is_one = |rel: &str| {
+                rel.starts_with("animations/") || rel.starts_with("animation_controllers/")
+            };
+            map_files(&install, is_one, |_, bytes| {
+                Some(animation::named(std::str::from_utf8(bytes).ok()?))
+            })
+        });
+        for (rel, ids) in found.into_iter().flatten() {
+            for id in ids {
+                let place = || format!("game!/{rel}");
+                places.entry(id.to_ascii_lowercase()).or_insert_with(place);
+            }
+        }
+    }
+    let mut out: HashMap<String, Moves> = HashMap::new();
+    for (file, decl) in files.iter().zip(&decls) {
+        let Some(decl) = decl else { continue };
+        let moves: Vec<Move> = decl
+            .animations
+            .iter()
+            .chain(decl.animation_controllers.iter().map(|(n, id)| (n, id)))
+            .filter_map(|(name, id)| {
+                Some(Move {
+                    name: name.clone(),
+                    id: id.clone(),
+                    file: places.get(&id.to_ascii_lowercase())?.clone(),
+                })
+            })
+            .collect();
+        if moves.is_empty() {
+            continue;
+        }
+        for geometry in decl.geometry.values() {
+            out.entry(geometry.to_ascii_lowercase())
+                .or_insert_with(|| Moves {
+                    all: moves.clone(),
+                    entity: file.display().to_string(),
+                });
+        }
+    }
+    out
+}
+
 /// Which textures each model is drawn with.
 pub struct Pairs {
     /// (geometry, texture path) -> entities using that pair.
@@ -745,6 +839,16 @@ impl Pairs {
     fn images(&self, images: &HashMap<String, PathBuf>) -> HashMap<String, PathBuf> {
         let found = |(g, t): (String, String)| Some((g, images.get(&asset_stem(&t))?.clone()));
         self.textures().into_iter().filter_map(found).collect()
+    }
+
+    /// Every texture each model is certainly drawn with, by model: some go over others.
+    pub fn all_textures(&self) -> HashMap<String, Vec<String>> {
+        let mut out: HashMap<String, Vec<String>> = HashMap::new();
+        for (geometry, texture) in self.known.keys() {
+            let of_it = out.entry(geometry.to_ascii_lowercase()).or_default();
+            of_it.push(texture.clone());
+        }
+        out
     }
 
     /// A texture each model is certainly drawn with: the first, by model.

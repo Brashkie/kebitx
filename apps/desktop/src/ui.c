@@ -1,10 +1,12 @@
 /* See ui.h. It shows what the engine says and decides nothing itself. */
+#define _POSIX_C_SOURCE 200809L /* the clock */
 #include "ui.h"
 
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "draw.h"
 #include "report.h"
@@ -18,6 +20,10 @@ typedef char *(*TwoFn)(const char *, const char *);
 typedef struct kebitx_view View;
 typedef View *(*ViewOpenFn)(const char *, int *);
 typedef void (*ViewDrawFn)(const View *, int, double, double, double, unsigned, unsigned *, int, int);
+
+typedef char *(*ViewMovesFn)(const View *);
+typedef void (*ViewPutFn)(View *, int, double);
+typedef void (*ViewSayFn)(View *, const char *, double);
 
 typedef enum { JOB_GALLERY, JOB_REPORT, JOB_PLAN, JOB_APPLY, JOB_UNDO, JOB_PLACES, JOB_PACKAGE, JOB_WORLD, JOB_CONVERT, JOB_COMPARE, JOB_BUILD } JobKind;
 typedef enum { VERDICT_NONE, VERDICT_GOOD, VERDICT_BAD, VERDICT_NOTHING } Verdict;
@@ -59,6 +65,9 @@ enum {
     B_ANALYSE,
     B_SOLID, /* what is seen, as a model or as its image */
     B_FLAT,
+    B_PLAY, /* what moves it */
+    B_MOVES,
+    B_GRID, /* the gallery, as pictures or as a list */
     B_GROUP,
     /* the bar, from here to B_BUILD */
     B_PREVIEW,
@@ -81,10 +90,10 @@ enum {
 #define TILES 5
 
 /* A question, or a list to choose from, over everything else. */
-typedef enum { ASK_NOTHING, ASK_APPLY, ASK_UNDO, ASK_CONVERT, ASK_BASE, ASK_TARGET, ASK_TRUST, ASK_LANGUAGE, ASK_PACKAGE, ASK_CLOSE, ASK_TOLD } Asking;
+typedef enum { ASK_NOTHING, ASK_APPLY, ASK_UNDO, ASK_CONVERT, ASK_BASE, ASK_TARGET, ASK_TRUST, ASK_LANGUAGE, ASK_MOVES, ASK_SAYS, ASK_PACKAGE, ASK_CLOSE, ASK_TOLD } Asking;
 typedef enum { BROWSE_NOTHING, BROWSE_FOLDER, BROWSE_FILE, BROWSE_BEFORE, BROWSE_PACKAGE } Browsing;
 typedef enum { FOCUS_LIST, FOCUS_PATH, FOCUS_FILTER, FOCUS_BUTTON } Focus;
-typedef enum { PULL_NOTHING, PULL_TEXT, PULL_BAR, PULL_VIEW } Pulling;
+typedef enum { PULL_NOTHING, PULL_TEXT, PULL_BAR, PULL_VIEW, PULL_TIME } Pulling;
 
 typedef struct {
     uint32_t back, rail, card, field, line, text, dim, accent, accent2, alt, good, bad, warn, primary_a, primary_b, on_primary;
@@ -106,8 +115,12 @@ static const unsigned char logo[] = {
 #endif
 };
 
-#define ITEMS_MOST 40
+#define ITEMS_MOST 160
 #define RECENT_MOST 6
+#define SAYS_MOST 40
+#define THUMBS_MOST 192
+/* what is said of a creature, after the buttons and the chips, for the keyboard */
+#define STOP_SAYS 2000
 
 static struct {
     System system;
@@ -115,6 +128,9 @@ static struct {
         ReportFn report, world, gallery;
         ViewOpenFn view_open;
         ViewDrawFn view_draw;
+        ViewMovesFn view_moves, view_asks;
+        ViewSayFn view_say;
+        ViewPutFn view_put;
         void (*view_close)(View *);
         OneFn plan, undo, convert_plan;
         TwoFn apply, package, build;
@@ -127,7 +143,8 @@ static struct {
     } engine;
     int ready;
     float scale;
-    int w, h, dirty;
+    int w, h, dirty; /* 2: only what is seen of a model */
+    const uint32_t *drawn; /* where it was last drawn, whole */
     Palette c;
     char theme[8], language[8];
 
@@ -178,7 +195,35 @@ static struct {
         int w, h, stale;
         uint32_t ground;
         int x, y;
+        /* what can move it, and where it is in that */
+        struct {
+            char *name, *needs;
+            double length; /* in seconds; 0: it has no end */
+            int repeats, walks;
+        } moves[ITEMS_MOST];
+        int move_count, now; /* -1: at rest */
+        int mixed;           /* the first is all it plays at once */
+        /* what is said of it then: is it sneaking? */
+        struct {
+            char *name;
+            double value;
+            Rect at;
+        } says[SAYS_MOST];
+        int say_count;
+        Rect more; /* those there was no room for */
+        int playing, flickers;
+        double time, clock; /* in seconds: since it began, and when that was last looked at */
     } stage;
+
+    /* small pictures of the rows, drawn when they are first seen */
+    struct {
+        char *view; /* what is drawn; NULL: the place is free */
+        int side;
+        uint32_t ground, seen;
+        uint32_t *pixels; /* NULL: it cannot be drawn */
+    } thumbs[THUMBS_MOST];
+    uint32_t moment;
+    int grid;
 
     Asking asking;
     char *question, *body;
@@ -187,7 +232,7 @@ static struct {
     char *pending; /* what the answer is about */
     Rect item_rects[ITEMS_MOST], yes, no, ask_card;
 
-    Rect buttons[BUTTONS], tiles[TILES], path_rect, hero, filter_rect, list, rows, detail_rect, view_rect;
+    Rect buttons[BUTTONS], tiles[TILES], path_rect, hero, filter_rect, list, rows, detail_rect, view_rect, moves_rect, time_rect;
     int shown[BUTTONS], compact, cards, stacked, hero_head, hero_body;
     /* what is under the pointer */
     int mouse_x, mouse_y, hot, hot_tile, hot_empty, hot_item, hot_answer;
@@ -202,6 +247,7 @@ static struct {
         float speed, rest; /* pixels a millisecond, and what is left to move */
         int detail;        /* it moves the text below, not the list */
         int view;          /* or turns what is seen */
+        int moment;        /* or goes through its animation */
     } finger;
     uint32_t last_click;
     long last_row;
@@ -416,6 +462,137 @@ static uint32_t tile_tone(int i) {
 static void close_view(void) {
     if (ui.stage.open) ui.engine.view_close(ui.stage.open);
     ui.stage.open = NULL;
+    for (int i = 0; i < ui.stage.move_count; i++) free(ui.stage.moves[i].name), free(ui.stage.moves[i].needs);
+    for (int i = 0; i < ui.stage.say_count; i++) free(ui.stage.says[i].name);
+    ui.stage.move_count = ui.stage.playing = ui.stage.flickers = ui.stage.say_count = ui.stage.mixed = 0;
+    ui.stage.now = -1;
+    ui.stage.time = 0;
+}
+
+static double seconds_now(void) {
+    struct timespec t = {0};
+#ifdef _WIN32
+    timespec_get(&t, TIME_UTC);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &t);
+#endif
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
+/* The next part of a line, up to a tab: in new memory, and `*from` after it. */
+static char *next_part(const char **from) {
+    size_t n = strcspn(*from, "\t\n");
+    char *out = malloc(n + 1);
+    if (out) memcpy(out, *from, n), out[n] = '\0';
+    *from += n;
+    if (**from == '\t') ++*from;
+    return out;
+}
+
+static void learn_moves(void) {
+    char *all = ui.engine.view_moves(ui.stage.open);
+    for (const char *p = all; p && *p && ui.stage.move_count < ITEMS_MOST - 1;) {
+        char *parts[5];
+        for (int i = 0; i < 5; i++) parts[i] = next_part(&p);
+        p += strcspn(p, "\n");
+        if (*p) p++;
+        int i = ui.stage.move_count;
+        if (parts[0] && parts[4]) {
+            ui.stage.moves[i].name = parts[0];
+            ui.stage.moves[i].length = parts[1] ? strtod(parts[1], NULL) : 0;
+            ui.stage.moves[i].repeats = parts[2] && parts[2][0] != '0';
+            if (!i) ui.stage.mixed = parts[2] && parts[2][0] == '2';
+            ui.stage.moves[i].walks = parts[3] && parts[3][0] == '1';
+            ui.stage.moves[i].needs = parts[4];
+            ui.stage.move_count++;
+        } else {
+            free(parts[0]), free(parts[4]);
+        }
+        for (int k = 1; k < 4; k++) free(parts[k]);
+    }
+    if (all) ui.engine.string_free(all);
+    all = ui.stage.mixed ? ui.engine.view_asks(ui.stage.open) : NULL;
+    for (const char *p = all; p && *p && ui.stage.say_count < SAYS_MOST;) {
+        char *name = next_part(&p), *value = next_part(&p);
+        p += strcspn(p, "\n");
+        if (*p) p++;
+        if (name && value) ui.stage.says[ui.stage.say_count++].name = name, ui.stage.says[ui.stage.say_count - 1].value = strtod(value, NULL);
+        else free(name);
+        free(value);
+    }
+    if (all) ui.engine.string_free(all);
+}
+
+/* Is all it plays at once what is seen? */
+static int is_mixed(void) { return ui.stage.mixed && ui.stage.now == 0; }
+
+/* `query.is_sneaking`, as people say it: "Sneaking". */
+static const char *say_words(int i) {
+    static char words[96];
+    const char *name = ui.stage.says[i].name, *dot = strchr(name, '.');
+    if (strcmp(name, "query.is_moving") == 0) return T("Walking");
+    name = dot ? dot + 1 : name;
+    if (strncmp(name, "is_", 3) == 0) name += 3;
+    snprintf(words, sizeof(words), "%s", name);
+    for (char *p = words; *p; p++)
+        if (*p == '_' || *p == '.') *p = ' ';
+    if (words[0] >= 'a' && words[0] <= 'z') words[0] -= 32;
+    return T(words);
+}
+
+/* Is there a time to go through? */
+static int has_time(void) { return ui.stage.open && !ui.stage.flat && (ui.stage.move_count > 0 || ui.stage.flickers); }
+
+/* Puts the model as it is at its moment. */
+static void put_view(void) {
+    ui.engine.view_put(ui.stage.open, ui.stage.now, ui.stage.time);
+    ui.stage.stale = 1;
+    if (!ui.dirty) ui.dirty = 2;
+}
+
+static void play(int on) {
+    ui.stage.playing = on;
+    ui.stage.clock = seconds_now();
+    ui.dirty = 1;
+}
+
+/* Begins an animation; -1: none. */
+static void play_move(int move) {
+    ui.stage.now = move;
+    ui.stage.time = 0;
+    play(move >= 0 || ui.stage.flickers);
+    put_view();
+}
+
+/* Says yes to what was no, and the other way round. */
+static void say_other(int i) {
+    if (i < 0 || i >= ui.stage.say_count) return;
+    ui.stage.says[i].value = ui.stage.says[i].value != 0 ? 0 : 1;
+    ui.engine.view_say(ui.stage.open, ui.stage.says[i].name, ui.stage.says[i].value);
+    put_view();
+    ui.dirty = 1;
+}
+
+/* The one that shows most by itself: a walk by its name, of one who walks, or with a beginning and an end. */
+static int best_move(void) {
+    int best = 0, most = -1;
+    if (ui.stage.mixed) return 0;
+    for (int i = 0; i < ui.stage.move_count; i++) {
+        int worth = (ui.stage.moves[i].walks && ui.stage.moves[i].length > 0 ? 16 : 0) + (has_text(ui.stage.moves[i].name, "walk") ? 8 : 0) + (ui.stage.moves[i].walks ? 4 : ui.stage.moves[i].length > 0 ? 2 : 0) + !*ui.stage.moves[i].needs;
+        if (worth > most) best = i, most = worth;
+    }
+    return best;
+}
+
+/* Goes on by the time that went by. */
+static void move_on(double by) {
+    double length = ui.stage.now >= 0 ? ui.stage.moves[ui.stage.now].length : 0;
+    ui.stage.time += by;
+    if (ui.stage.now >= 0 && !ui.stage.moves[ui.stage.now].repeats && length > 0 && ui.stage.time >= length && !ui.stage.flickers) {
+        ui.stage.time = length;
+        play(0);
+    }
+    put_view();
 }
 
 static void look_from_front(int flat) {
@@ -431,7 +608,15 @@ static void see(const char *key) {
     close_view();
     if (!key || !*key) return;
     ui.stage.open = ui.engine.view_open(key, &ui.stage.what);
+    if (!ui.stage.open) return;
+    ui.stage.flickers = ui.stage.what >> 2 & 1;
+    ui.stage.what &= 3;
     ui.stage.flat = ui.stage.what == 2;
+    learn_moves();
+    /* a texture that moves does in the game, always; a model, when one asks for it */
+    if (ui.stage.flickers) play(1);
+    /* what is looked at for itself is seen alive; what is wrong, still */
+    else if (ui.gallery && ui.stage.move_count && (ui.stage.mixed || ui.stage.moves[best_move()].walks)) play_move(best_move());
     look_from_front(0);
     look_from_front(1);
 }
@@ -634,6 +819,7 @@ static int keep_report(const char *json, const char *label) {
 static const char *no_answer(void) { return T("Check the folder: the engine gave no answer."); }
 
 static void choose_row(long row);
+static void show_chosen(void);
 
 static void show_analysis(const char *json) {
     if (!keep_report(json, "Problem")) {
@@ -782,6 +968,16 @@ static void show_places(const char *json) {
     if (json && report_parse(json, &r) == 0) {
         for (size_t i = 0; i < r.row_count; i++) add_note(r.rows[i].text);
         report_free(&r);
+    }
+    /* what was opened before is known by its folder: its place says its name, and shows it */
+    for (size_t i = 0; i < ui.place_count; i++) {
+        if (strcmp(ui.places[i].what, "Recent") != 0) continue;
+        for (size_t k = 0; k < ui.place_count; k++) {
+            if (k == i || !ui.places[k].view || strcmp(ui.places[k].path, ui.places[i].path) != 0) continue;
+            set(&ui.places[i].name, ui.places[k].name);
+            set(&ui.places[i].view, ui.places[k].view);
+            break;
+        }
     }
     refresh_list();
     ui.locked = ui.system.access && !ui.system.access(0);
@@ -1259,6 +1455,12 @@ static void answer(int yes) {
         if (ui.path) analyse_again();
         else go_home();
         break;
+    case ASK_MOVES:
+        if (value && ui.stage.open) play_move(atoi(value));
+        break;
+    case ASK_SAYS:
+        if (value && ui.stage.open) say_other(atoi(value));
+        break;
     case ASK_TOLD:
     case ASK_NOTHING: break;
     }
@@ -1327,6 +1529,9 @@ static const char *button_label(int b) {
     case B_GALLERY: return T("Models and textures");
     case B_SOLID: return "3D";
     case B_FLAT: return "2D";
+    case B_PLAY: return ui.stage.playing ? T("Pause") : T("Play");
+    case B_GRID: return ui.grid ? T("Show as a list") : T("Show as pictures");
+    case B_MOVES: return ui.stage.now >= 0 ? ui.stage.moves[ui.stage.now].name : T("At rest");
     case B_BUILD: return T("Build...");
     case B_CANCEL: return T("Cancel");
     case B_USE: return T("Use this folder");
@@ -1337,7 +1542,7 @@ static const char *button_label(int b) {
 }
 
 static Icon button_icon(int b) {
-    static const Icon icons[BUTTONS] = {ICON_HOME, ICON_FOLDER, ICON_FILE,  ICON_GLOBE, ICON_SUN,     ICON_PLAY,   ICON_CUBE, ICON_IMAGE, ICON_LIST,  ICON_WRENCH, ICON_CHECK, ICON_UNDO,
+    static const Icon icons[BUTTONS] = {ICON_HOME, ICON_FOLDER, ICON_FILE,  ICON_GLOBE, ICON_SUN,     ICON_PLAY,   ICON_CUBE, ICON_IMAGE, ICON_PLAY, ICON_LIST, ICON_GRID, ICON_LIST,  ICON_WRENCH, ICON_CHECK, ICON_UNDO,
                                         ICON_FOLDER, ICON_COPY, ICON_BOX,   ICON_GLOBE, ICON_SWAP,    ICON_COLUMNS, ICON_CUBE, ICON_HAMMER, ICON_CROSS, ICON_CHECK,  ICON_BACK, ICON_CHECK};
     return icons[b];
 }
@@ -1419,6 +1624,33 @@ static void press(int b) {
         ui.stage.flat = b == B_FLAT;
         ui.stage.stale = 1;
         break;
+    case B_PLAY:
+        if (ui.stage.playing) {
+            play(0);
+        } else if (ui.stage.now < 0 && ui.stage.move_count && !ui.stage.flickers) {
+            play_move(best_move());
+        } else {
+            double length = ui.stage.now >= 0 ? ui.stage.moves[ui.stage.now].length : 0;
+            if (length > 0 && !ui.stage.moves[ui.stage.now].repeats && ui.stage.time >= length) ui.stage.time = 0;
+            play(1);
+        }
+        break;
+    case B_GRID:
+        ui.grid = !ui.grid;
+        ui.top = ui.slide = 0;
+        save_text("gallery", ui.grid ? "pictures" : "list");
+        if (ui.chosen >= 0) show_chosen();
+        break;
+    case B_MOVES:
+        ask(ASK_MOVES, T("Animations"), NULL);
+        add_item(T("At rest"), "-1");
+        for (int i = 0; i < ui.stage.move_count; i++) {
+            char number[16];
+            snprintf(number, sizeof(number), "%d", i);
+            add_item(ui.stage.moves[i].name, number);
+        }
+        ui.item = ui.stage.now + 1 < ui.item_count ? ui.stage.now + 1 : 0;
+        break;
     case B_BACK:
         if (ui.browsing) leave_browsing();
         else analyse_again();
@@ -1431,7 +1663,26 @@ static void press(int b) {
 /* ---------- the list, chosen from ---------- */
 
 static int px(int design) { return (int)((float)design * ui.scale + 0.5f); }
-static int row_height(void) { return px(ui.browsing ? (ui.system.touch ? 48 : 38) : ui.home || ui.narrow ? 58 : ui.system.touch ? 48 : 40); }
+/* Pictures in as many columns as fit; or a row for each. */
+static int as_pictures(void) { return ui.gallery && ui.grid && !ui.browsing && !ui.busy; }
+static int columns(void) {
+    int n = as_pictures() ? (ui.rows.w - px(14)) / px(ui.narrow ? 104 : 124) : 1;
+    return n > 0 ? n : 1;
+}
+static int cell_wide(void) { return (ui.rows.w - px(14)) / columns(); }
+/* Rows of rows. */
+static long line_total(void) { return ((long)ui.view_count + columns() - 1) / columns(); }
+static int row_height(void) {
+    if (as_pictures()) return cell_wide() + px(34) > px(60) ? cell_wide() + px(34) : px(60);
+    return px(ui.browsing ? (ui.system.touch ? 48 : 38) : ui.home || ui.narrow ? 58 : ui.system.touch ? 48 : 40);
+}
+/* Where a row is; what is above the list has a lower Y. */
+static Rect row_rect(long row) {
+    int n = columns(), high = row_height();
+    Rect r = {ui.rows.x, ui.rows.y + (int)(row / n - ui.top) * high - ui.slide, ui.rows.w, high};
+    if (as_pictures()) r.x += px(4) + (int)(row % n) * cell_wide(), r.w = cell_wide();
+    return r;
+}
 /* Anything a finger has to find is larger. */
 static int tall_of(int design) { return px(ui.system.touch && design < 44 ? 44 : design); }
 static long rows_shown(void) {
@@ -1440,12 +1691,19 @@ static long rows_shown(void) {
 }
 
 static void clamp_top(void) {
-    long all = (long)ui.view_count * row_height(), at = ui.top * row_height() + ui.slide, highest = all - ui.rows.h;
-    if (!ui.slide) highest = ((long)ui.view_count - rows_shown()) * row_height(); /* row by row, as a wheel goes */
+    long all = line_total() * row_height(), at = ui.top * row_height() + ui.slide, highest = all - ui.rows.h;
+    if (!ui.slide) highest = (line_total() - rows_shown()) * row_height(); /* row by row, as a wheel goes */
     if (at >= highest) at = highest, ui.finger.speed = ui.finger.detail ? ui.finger.speed : 0;
     if (at < 0) at = 0;
     ui.top = at / row_height();
     ui.slide = (int)(at % row_height());
+}
+
+/* Scrolls to what is chosen. */
+static void show_chosen(void) {
+    long line = ui.chosen / columns();
+    if (line <= ui.top) ui.top = line, ui.slide = 0;
+    if (line >= ui.top + rows_shown()) ui.top = line - rows_shown() + 1, ui.slide = 0;
 }
 
 static void choose_row(long row) {
@@ -1453,8 +1711,7 @@ static void choose_row(long row) {
     if (row < 0) row = 0;
     if (row >= (long)ui.view_count) row = (long)ui.view_count - 1;
     ui.chosen = row;
-    if (row <= ui.top) ui.top = row, ui.slide = 0;
-    if (row >= ui.top + rows_shown()) ui.top = row - rows_shown() + 1, ui.slide = 0;
+    show_chosen();
     size_t i = ui.view[row];
     if (place_rows() && !ui.inspecting) {
         set_detail(NULL); /* its row says it all */
@@ -1523,6 +1780,7 @@ static const char *button_tip(int b) {
     case B_WORLD: return T("Reads everything saved in this world. Nothing is written.");
     case B_CONVERT: return T("Makes a copy for the other edition of the game. This one is not touched.");
     case B_COMPARE: return T("Says what changed since a copy from before, and what works no more. Nothing is written.");
+    case B_MOVES: return T("Animations");
     case B_GALLERY: return T("Shows each model in 3D and each texture, pixel by pixel.");
     case B_BUILD: return T("Checks it, and puts it in the game or in a file to share.");
     default: return "";
@@ -1619,7 +1877,8 @@ static void place_list(int x, int y, int wide, int bottom) {
     if (high < 0) high = 0;
     ui.list = (Rect){x, y, wide, high};
     if (ui.detail && *ui.detail && !ui.home) {
-        if (!ui.narrow && wide >= px(780)) {
+        int lying = ui.narrow && ui.stage.open && wide > high * 2; /* a phone on its side */
+        if ((!ui.narrow && wide >= px(780)) || lying) {
             int side = wide * (ui.stage.open ? 44 : 36) / 100, most = px(ui.stage.open ? 640 : 460);
             if (side > most) side = most;
             ui.detail_rect = (Rect){x + wide - side, y, side, high};
@@ -1627,14 +1886,25 @@ static void place_list(int x, int y, int wide, int bottom) {
         } else if (high > px(150)) {
             int lines = line_count(FACE_REGULAR, detail_size(), wide - px(32), ui.detail, 40), tall = lines * detail_line() + px(26);
             if (tall > high / 2) tall = high / 2;
-            if (ui.stage.open) tall = high * 66 / 100;
+            if (ui.stage.open) tall = high * (has_time() ? 76 : 66) / 100;
             ui.detail_rect = (Rect){x, bottom - tall, wide, tall};
             ui.list.h = high - tall - gap;
         }
     }
     if (ui.stage.open && ui.detail_rect.h) {
         Rect d = ui.detail_rect;
-        int tall = d.h * 62 / 100;
+        /* with little room, what is seen takes it all */
+        int tall = d.h < px(230) ? d.h - px(12) : d.h * (ui.narrow && has_time() ? 74 : 62) / 100, one_ = tall_of(ui.system.touch ? 42 : 34), moves = has_time() ? one_ + px(22) : 0;
+        if (moves) {
+            /* its time, and under it what plays */
+            int x_ = d.x + px(12), y_ = d.y + px(6) + tall - moves, wide_ = d.w - px(24);
+            ui.moves_rect = (Rect){d.x + px(6), y_, d.w - px(12), moves};
+            ui.time_rect = (Rect){x_, y_, wide_, px(18)};
+            button(B_PLAY, (Rect){x_, y_ + px(18), one_ + px(6), one_});
+            int time_w = px(ui.system.touch ? 96 : 92);
+            if (ui.stage.move_count) button(B_MOVES, (Rect){x_ + one_ + px(14), y_ + px(18), wide_ - one_ - px(14) - time_w, one_});
+            tall -= moves;
+        }
         ui.view_rect = (Rect){d.x + px(6), d.y + px(6), d.w - px(12), tall};
         if (ui.stage.what == 3) {
             int one = px(ui.system.touch ? 52 : 44), high_ = tall_of(30);
@@ -1663,7 +1933,7 @@ static void layout_narrow(void) {
         for (int i = B_HOME; i <= B_FILE; i++) button(i, (Rect){a.x + a.w - px(4) - finger * (5 - i + B_HOME), a.y + px(4), finger, finger});
     }
     ui.hero = (Rect){x, y, wide, 0};
-    if (!low) {
+    if (!low && !(ui.gallery && ui.stage.open)) { /* what is seen takes its room */
         ui.hero.h = hero_text(wide) + hero_pad() * 2 + (ui.busy ? px(8) : 0);
         y += ui.hero.h + gap + (hero_flat() ? px(4) : 0);
     }
@@ -1679,9 +1949,9 @@ static void layout_narrow(void) {
     if (!low && place_chips(x, &y, wide, px(36)) != x) y += px(36) + gap;
     if (ui.filter.text[0] || ui.focus == FOCUS_FILTER || row_total() > 8) {
         int group = 0;
-        if (!place_rows() && ui.has_report && ui.cause_count) {
+        if (ui.gallery || (!place_rows() && ui.has_report && ui.cause_count)) {
             group = finger + px(8);
-            button(B_GROUP, (Rect){x + wide - finger, y, finger, finger});
+            button(ui.gallery ? B_GRID : B_GROUP, (Rect){x + wide - finger, y, finger, finger});
         }
         ui.filter_rect = (Rect){x, y, wide - group, finger};
         y += finger + gap;
@@ -1706,7 +1976,8 @@ static void layout_narrow(void) {
 static void layout(void) {
     memset(ui.shown, 0, sizeof(ui.shown));
     memset(ui.tiles, 0, sizeof(ui.tiles));
-    ui.path_rect = ui.filter_rect = ui.view_rect = ui.detail_rect = ui.list = ui.rows = (Rect){0, 0, 0, 0};
+    ui.path_rect = ui.filter_rect = ui.view_rect = ui.moves_rect = ui.time_rect = ui.detail_rect = ui.list = ui.rows = ui.stage.more = (Rect){0, 0, 0, 0};
+    for (int i = 0; i < SAYS_MOST; i++) ui.stage.says[i].at = ui.stage.more;
     ui.cards = ui.compact = ui.stacked = 0;
     if (!ui.area_known) ui.area = (Rect){0, 0, ui.w, ui.h};
     ui.narrow = ui.area.w < px(700) || ui.area.h < px(560);
@@ -1750,16 +2021,16 @@ static void layout(void) {
 
     if (row_total() > 0 || ui.filter.text[0]) {
         int tool = tall_of(36), from = y, end = place_chips(x, &y, wide, tool), group = 0, find = px(250);
-        int grouping = !place_rows() && ui.has_report && ui.cause_count;
-        if (grouping) group = button_width(B_GROUP) + px(8);
+        int grouping = ui.gallery || (!place_rows() && ui.has_report && ui.cause_count), which = ui.gallery ? B_GRID : B_GROUP;
+        if (grouping) group = ui.gallery ? tool + px(8) : button_width(which) + px(8);
         if (y == from && end + group + find > x + wide && grouping) group = tool + px(8); /* its tip says the rest */
         if (end + group + find > x + wide && end > x) {
             y += tool + px(8);
-            if (grouping) group = button_width(B_GROUP) + px(8);
+            if (grouping && !ui.gallery) group = button_width(which) + px(8);
             find = wide - group;
         }
         ui.filter_rect = (Rect){x + wide - find, y, find, tool};
-        if (grouping) button(B_GROUP, (Rect){x + wide - find - group, y, group - px(8), tool});
+        if (grouping) button(which, (Rect){x + wide - find - group, y, group - px(8), tool});
         y += tool + px(10);
     }
     place_list(x, y, wide, bottom);
@@ -1884,6 +2155,18 @@ static void draw_button(Canvas *c, int b) {
         draw_card(c, b, hot);
         return;
     }
+    if (b == B_PLAY || b == B_MOVES) {
+        uint32_t fill = between(ui.c.card, ui.c.line, 0.35f);
+        card(c, r, px(8), hot ? between(fill, ui.c.accent, 0.16f) : fill, between(ui.c.line, ui.c.accent, hot ? 0.8f : 0));
+        int sign = px(ui.system.touch ? 18 : 15);
+        if (b == B_PLAY) {
+            icon_draw(c, ui.stage.playing ? ICON_PAUSE : ICON_PLAY, r.x + (r.w - sign) / 2, r.y + (r.h - sign) / 2, sign, ui.c.accent);
+        } else {
+            line_in(c, FACE_REGULAR, px(13), ui.c.text, (Rect){r.x + px(12), r.y, r.w - px(24) - sign, r.h}, button_label(b));
+            icon_draw(c, ICON_LIST, r.x + r.w - sign - px(10), r.y + (r.h - sign) / 2, sign, ui.c.accent);
+        }
+        return;
+    }
     if (b == B_SOLID || b == B_FLAT) {
         int here = ui.stage.flat == (b == B_FLAT);
         card(c, r, px(8), between(ui.c.card, ui.c.accent, here ? 0.3f : hot ? 0.14f : 0), between(ui.c.line, ui.c.accent, here ? 0.9f : 0));
@@ -1993,11 +2276,13 @@ static uint32_t row_tone(size_t row) {
 }
 
 /* What it is, its words, and at the end what else there is room for. */
+static int draw_thumb(Canvas *c, size_t row, int x, int y, int side, int radius);
+
 static void draw_row(Canvas *c, Rect r, size_t row, int chosen, int hot) {
     int side = px(ui.home || (ui.narrow && !ui.browsing) ? 36 : 26), x = r.x + px(12), end = r.x + r.w - px(12), small = px(12);
     uint32_t tone = row_tone(row);
     if (chosen || hot) fill_round(c, (Rect){r.x + px(5), r.y + 1, r.w - px(5), r.h - 2}, px(8), ui.c.accent, ui.c.accent, chosen ? 42 : 18);
-    icon_tile(c, row_icon(row), x, r.y + (r.h - side) / 2, side, tone);
+    if (!ui.home || !draw_thumb(c, row, x, r.y + (r.h - side) / 2, side, side / 5)) icon_tile(c, row_icon(row), x, r.y + (r.h - side) / 2, side, tone);
     x += side + px(12);
     const char *label = ui.browsing ? "" : T(row_kind(row)), *path = place_rows() && !ui.browsing && ui.converted != 3 ? ui.places[row].path : "";
     int label_w = text_width(FACE_REGULAR, small, label, strlen(label));
@@ -2032,6 +2317,112 @@ static void draw_row(Canvas *c, Rect r, size_t row, int chosen, int hot) {
         end -= w + px(14);
     }
     line_in(c, FACE_REGULAR, px(14), ui.c.text, (Rect){x, r.y, end - x, r.h}, row_text(row));
+}
+
+/* ---------- small pictures ---------- */
+
+static uint32_t thumb_ground(void) { return between(ui.c.card, ui.c.dim, 0.16f); }
+
+/* The place of a picture, or -1. */
+static int thumb_at(const char *view, int side) {
+    for (int i = 0; i < THUMBS_MOST; i++)
+        if (ui.thumbs[i].view && ui.thumbs[i].side == side && ui.thumbs[i].ground == thumb_ground() && strcmp(ui.thumbs[i].view, view) == 0) return i;
+    return -1;
+}
+
+/* Draws one, in the place of the one not seen for longest. */
+static void make_thumb(const char *view, int side) {
+    int at = 0, what = 0;
+    size_t count = (size_t)side * (size_t)side;
+    /* large ones are few: some 24 MB in all */
+    int most = (int)(((size_t)24 << 20) / (count * 4));
+    if (most > THUMBS_MOST) most = THUMBS_MOST;
+    if (most < 48) most = 48;
+    for (int i = 0; i < THUMBS_MOST; i++) {
+        if (i >= most && ui.thumbs[i].view) {
+            free(ui.thumbs[i].view), free(ui.thumbs[i].pixels);
+            ui.thumbs[i].view = NULL, ui.thumbs[i].pixels = NULL;
+        }
+        if (i < most && ui.thumbs[at].view && (!ui.thumbs[i].view || ui.thumbs[i].seen < ui.thumbs[at].seen)) at = i;
+    }
+    free(ui.thumbs[at].view);
+    free(ui.thumbs[at].pixels);
+    ui.thumbs[at].view = copy_of(view);
+    ui.thumbs[at].side = side;
+    ui.thumbs[at].ground = thumb_ground();
+    ui.thumbs[at].seen = ui.moment;
+    ui.thumbs[at].pixels = NULL;
+    View *v = ui.engine.view_open(view, &what);
+    if (!v) return;
+    uint32_t *pixels = malloc(count * 4);
+    if (pixels) {
+        int flat = !(what & 1);
+        /* a place's picture fills its square: a world's is wide */
+        double zoom = !ui.home ? 1 : strstr(view, "world_icon") ? 1.95 : 1.09;
+        ui.engine.view_draw(v, flat, flat ? 0 : 215, flat ? 0 : 18, zoom, thumb_ground(), pixels, side, side);
+        ui.thumbs[at].pixels = pixels;
+    }
+    ui.engine.view_close(v);
+}
+
+static int thumb_side(void) { return as_pictures() ? cell_wide() - px(20) : ui.home ? px(36) : 0; }
+
+static const char *row_view(size_t row) {
+    const char *view = place_rows() && !ui.browsing ? ui.places[row].view : NULL;
+    return view && *view ? view : NULL;
+}
+
+/* The first row on the window whose picture is not drawn yet; or NULL. */
+static const char *missing_thumb(void) {
+    int side = thumb_side();
+    if (side <= 0 || ui.rows.h <= 0 || ui.busy || ui.cards) return NULL;
+    for (long i = ui.top * columns(); i < (long)ui.view_count && i < (ui.top + rows_shown() + 1) * columns(); i++) {
+        const char *view = row_view(ui.view[i]);
+        if (view && thumb_at(view, side) < 0) return view;
+    }
+    return NULL;
+}
+
+int ui_loading(void) { return missing_thumb() != NULL; }
+
+/* Draws the picture of a row, its corners round. Returns 0 if there is none. */
+static int draw_thumb(Canvas *c, size_t row, int x, int y, int side, int radius) {
+    const char *view = row_view(row);
+    int at = view ? thumb_at(view, side) : -1;
+    if (at < 0 || !ui.thumbs[at].pixels) return 0;
+    ui.thumbs[at].seen = ui.moment;
+    const uint32_t *from = ui.thumbs[at].pixels;
+    for (int j = 0; j < side; j++) {
+        if (y + j < c->clip.y || y + j >= c->clip.y + c->clip.h || y + j < 0 || y + j >= c->h) continue;
+        /* how much of the line the round corners leave out */
+        int in = 0, edge = j < radius ? radius - j : j >= side - radius ? j - (side - radius) + 1 : 0;
+        while (edge && in < radius && (radius - in) * (radius - in) + edge * edge > radius * radius) in++;
+        for (int i = in; i < side - in; i++)
+            if (x + i >= c->clip.x && x + i < c->clip.x + c->clip.w && x + i >= 0 && x + i < c->w) c->pixels[(size_t)(y + j) * (size_t)c->w + (size_t)(x + i)] = from[j * side + i];
+    }
+    return 1;
+}
+
+/* What tells a model from the others: the end of its name. */
+static const char *short_name(const char *name) {
+    const char *p = strrchr(name, '/');
+    if (!p) p = strrchr(name, ':');
+    if (p && p[1]) return p + 1;
+    return strncmp(name, "geometry.", 9) == 0 ? name + 9 : name;
+}
+
+/* A row of the gallery, as a picture with its name under it. */
+static void draw_cell(Canvas *c, Rect r, size_t row, int chosen, int hot) {
+    Rect in = {r.x + px(4), r.y + px(3), r.w - px(8), r.h - px(6)};
+    int side = thumb_side(), x = in.x + (in.w - side) / 2, y = in.y + px(6);
+    uint32_t tone = row_tone(row);
+    card(c, in, px(10), between(ui.c.card, ui.c.accent, chosen ? 0.22f : hot ? 0.1f : 0.02f), between(ui.c.line, ui.c.accent, chosen ? 1 : hot ? 0.6f : 0));
+    if (!draw_thumb(c, row, x, y, side, px(7))) {
+        fill_round(c, (Rect){x, y, side, side}, px(7), thumb_ground(), thumb_ground(), 255);
+        int sign = px(26);
+        icon_draw(c, row_icon(row), x + (side - sign) / 2, y + (side - sign) / 2, sign, between(thumb_ground(), tone, 0.6f));
+    }
+    line_middle(c, FACE_REGULAR, px(12), ui.c.text, (Rect){in.x + px(6), y + side, in.w - px(12), in.y + in.h - y - side}, short_name(row_text(row)));
 }
 
 static int empty_home(void) { return ui.home && !ui.busy && !ui.locked && row_total() == 0; }
@@ -2077,10 +2468,17 @@ static void draw_list(Canvas *c) {
     clamp_top();
     Rect before = c->clip;
     c->clip = ui.rows;
-    int scrolls = (long)ui.view_count > rows_shown();
-    for (long i = ui.top; i < (long)ui.view_count && i < ui.top + rows_shown() + 2; i++) {
-        Rect r = {ui.rows.x, ui.rows.y + (int)(i - ui.top) * row_height() - ui.slide, ui.rows.w - px(scrolls ? 14 : 5), row_height()};
-        draw_row(c, r, ui.view[i], i == ui.chosen, i == ui.hot_row && !ui.asking);
+    int scrolls = line_total() > rows_shown();
+    ui.moment++;
+    for (long i = ui.top * columns(); i < (long)ui.view_count && i < (ui.top + rows_shown() + 2) * columns(); i++) {
+        Rect r = row_rect(i);
+        int chosen = i == ui.chosen, hot = i == ui.hot_row && !ui.asking;
+        if (as_pictures()) {
+            draw_cell(c, r, ui.view[i], chosen, hot);
+            continue;
+        }
+        r.w -= px(scrolls ? 14 : 5);
+        draw_row(c, r, ui.view[i], chosen, hot);
     }
     c->clip = before;
     if (!ui.view_count && !ui.browsing) {
@@ -2089,9 +2487,9 @@ static void draw_list(Canvas *c) {
     }
     if (scrolls) {
         Rect track = {ui.rows.x + ui.rows.w - px(9), ui.rows.y, px(5), ui.rows.h};
-        int tall = (int)((long long)track.h * rows_shown() / (long long)ui.view_count);
+        int tall = (int)((long long)track.h * rows_shown() / (long long)line_total());
         if (tall < px(28)) tall = px(28);
-        long long all = (long long)ui.view_count * row_height() - ui.rows.h;
+        long long all = (long long)line_total() * row_height() - ui.rows.h;
         int at = all > 0 ? (int)((track.h - tall) * ((long long)ui.top * row_height() + ui.slide) / all) : 0;
         if (at > track.h - tall) at = track.h - tall;
         fill_round(c, (Rect){track.x, track.y + at, track.w, tall}, px(2), ui.c.dim, ui.c.dim, ui.pulling == PULL_BAR ? 230 : 130);
@@ -2123,6 +2521,65 @@ static void draw_view(Canvas *c) {
         line_in(c, FACE_REGULAR, px(12), ui.c.text, (Rect){r.x + px(10), r.y + r.h - px(26), r.w - px(20), px(22)}, T("Drag to turn it, wheel to zoom"));
 }
 
+/* Where its animation is: a line to go through, and the seconds. */
+static void draw_time(Canvas *c) {
+    Rect t = ui.time_rect;
+    if (!t.h) return;
+    double length = ui.stage.now >= 0 ? ui.stage.moves[ui.stage.now].length : 0, at = ui.stage.time;
+    if (length > 0 && ui.stage.now >= 0 && ui.stage.moves[ui.stage.now].repeats) at -= length * (double)(long)(at / length);
+    char text[48];
+    if (length > 0) {
+        Rect line = {t.x, t.y + t.h / 2 - px(1), t.w, px(3)}, done = line;
+        done.w = (int)((double)line.w * at / length);
+        fill_round(c, line, px(1), ui.c.line, ui.c.line, 255);
+        if (done.w > 0) fill_round(c, done, px(1), ui.c.accent, ui.c.accent, 255);
+        int knob = px(ui.pulling == PULL_TIME ? 13 : 11), x = t.x + done.w - knob / 2;
+        fill_round(c, (Rect){x, t.y + (t.h - knob) / 2, knob, knob}, knob / 2, ui.c.accent, ui.c.accent, 255);
+        snprintf(text, sizeof(text), "%.1f / %.1f s", at, length);
+    } else {
+        snprintf(text, sizeof(text), "%.1f s", at);
+    }
+    Rect play = ui.buttons[B_PLAY];
+    int wide = text_width(FACE_REGULAR, px(13), text, strlen(text));
+    line_in(c, FACE_REGULAR, px(13), ui.c.dim, (Rect){t.x + t.w - wide, play.y, wide + 1, play.h}, text);
+}
+
+/* What is said of a creature, each a thing to press. Returns how tall they are. */
+static int draw_says(Canvas *c, Rect in) {
+    int x = in.x, y = in.y, high = tall_of(28), size = px(12), gap = px(6), lines = 1;
+    for (int i = 0; i < ui.stage.say_count; i++) {
+        const char *words = say_words(i);
+        int wide = text_width(FACE_REGULAR, size, words, strlen(words)) + px(22), on = ui.stage.says[i].value != 0, last = i + 1 == ui.stage.say_count;
+        int most = ui.narrow ? 2 : 3, room = in.x + in.w - (lines == most && !last ? px(40) : 0);
+        if (x > in.x && x + wide > room) {
+            if (lines == most) { /* the rest, one after another */
+                ui.stage.more = (Rect){x, y, px(34), high};
+                card(c, ui.stage.more, high / 2, ui.c.card, ui.c.line);
+                line_middle(c, FACE_BOLD, size, ui.c.dim, ui.stage.more, "...");
+                break;
+            }
+            x = in.x;
+            y += high + gap;
+            lines++;
+        }
+        Rect r = {x, y, wide, high};
+        if (y + high > in.y + in.h) break;
+        ui.stage.says[i].at = r;
+        if (ui.focus == FOCUS_BUTTON && ui.focus_id == STOP_SAYS + i && !ui.asking) focus_ring(c, r, high / 2, ui.c.card);
+        card(c, r, high / 2, between(ui.c.card, ui.c.accent, on ? 0.28f : 0), between(ui.c.line, ui.c.accent, on ? 0.9f : 0));
+        line_middle(c, FACE_REGULAR, size, on ? ui.c.text : ui.c.dim, r, words);
+        x += wide + gap;
+    }
+    return y + high - in.y + px(8);
+}
+
+/* What was pressed of it, or -1. */
+static int say_at(int x, int y) {
+    for (int i = 0; i < ui.stage.say_count; i++)
+        if (inside(ui.stage.says[i].at, x, y)) return i;
+    return -1;
+}
+
 /* What is chosen: what it is, how to fix it, and what it touches. The first character of a line may
  * say what the line is: \1 a title, \2 a label, \3 what to do. */
 static void draw_detail(Canvas *c) {
@@ -2131,11 +2588,38 @@ static void draw_detail(Canvas *c) {
     if (!r.h) return;
     card(c, r, px(12), ui.c.card, ui.c.line);
     draw_view(c);
+    draw_time(c);
     Rect in = {r.x + px(16), r.y + px(13), r.w - px(32), r.h - px(24)}, before = c->clip;
-    if (ui.view_rect.h) in.y += ui.view_rect.h, in.h -= ui.view_rect.h;
+    int seen = ui.view_rect.h + ui.moves_rect.h;
+    in.y += seen, in.h -= seen;
     if (in.h <= 0) return;
     int size = detail_size(), tall = detail_line();
     c->clip = (Rect){in.x - px(4), in.y, in.w + px(8), in.h};
+    if (is_mixed() && ui.moves_rect.h && ui.stage.say_count) {
+        c->clip = in;
+        int used = draw_says(c, in);
+        in.y += used, in.h -= used;
+        c->clip = (Rect){in.x - px(4), in.y, in.w + px(8), in.h};
+        if (in.h <= 0) {
+            c->clip = before;
+            return;
+        }
+    }
+    if (ui.stage.now >= 0 && ui.moves_rect.h) {
+        /* what of it is not the game's own doing */
+        const char *needs = ui.stage.moves[ui.stage.now].needs;
+        char *about = *needs ? filled(T("Only the game knows this, and here it counts as 0: {0}"), 1, needs) : ui.stage.moves[ui.stage.now].walks ? copy_of(T("Shown as someone who walks.")) : NULL;
+        if (about) {
+            int lines = (int)lines_in(c, px(12), ui.c.dim, (Rect){in.x, in.y, in.w, in.h}, about, 0), used = lines * (text_height(px(12)) + px(2)) + px(6);
+            in.y += used, in.h -= used;
+            c->clip.y += used, c->clip.h -= used;
+            free(about);
+            if (in.h <= 0) {
+                c->clip = before;
+                return;
+            }
+        }
+    }
     for (const char *p = ui.detail; p && *p;) {
         size_t n = strcspn(p, "\n");
         char kind = *p >= 1 && *p <= 3 ? *p : 0;
@@ -2272,10 +2756,23 @@ static void draw_tip(Canvas *c) {
 }
 
 void ui_draw(uint32_t *pixels, int w, int h) {
+    Canvas canvas = {pixels, w, h, {0, 0, w, h}}, *c = &canvas;
+    if (ui.dirty == 2 && ui.drawn == pixels && ui.w == w && ui.h == h && !ui.asking && ui.view_rect.h) {
+        /* the rest is as it was: what moves is all there is to draw */
+        draw_view(c);
+        if (ui.moves_rect.h) {
+            fill_rect(c, ui.moves_rect, ui.c.card);
+            draw_time(c);
+        }
+        for (int b = B_SOLID; b <= B_MOVES; b++)
+            if (ui.shown[b]) draw_button(c, b);
+        ui.dirty = 0;
+        return; /* the small pictures make it whole again */
+    }
+    ui.drawn = pixels;
     ui.w = w;
     ui.h = h;
     layout();
-    Canvas canvas = {pixels, w, h, {0, 0, w, h}}, *c = &canvas;
     int rail = px(212), left = ui.area.x + rail;
     fill_rect(c, (Rect){0, 0, w, h}, ui.c.back);
     if (ui.narrow) {
@@ -2295,7 +2792,7 @@ void ui_draw(uint32_t *pixels, int w, int h) {
     if (ui.narrow) {
         int x = mark.x + mark.w + px(10), low = ui.hero.h == 0;
         /* with no room for the rest, what is open is said here */
-        line_in(c, FACE_BOLD, px(low ? 15 : 19), low ? verdict_tone() : ui.c.text, (Rect){x, mark.y, ui.buttons[low ? B_HOME : B_LANGUAGE].x - x - px(6), mark.h}, low ? ui.header : "Kebitx");
+        line_in(c, FACE_BOLD, px(low ? 15 : 19), low ? verdict_tone() : ui.c.text, (Rect){x, mark.y, ui.buttons[ui.buttons[B_HOME].y < mark.y + mark.h ? B_HOME : B_LANGUAGE].x - x - px(6), mark.h}, low ? ui.header : "Kebitx");
     } else {
         line_in(c, FACE_BOLD, px(20), ui.c.text, (Rect){mark.x + px(56), mark.y, rail - px(76), mark.h}, "Kebitx");
     }
@@ -2334,7 +2831,9 @@ static int tile_at(int x, int y) {
 
 static long row_at(int x, int y) {
     if (!inside(ui.rows, x, y) || ui.busy) return -1;
-    long row = ui.top + (y - ui.rows.y + ui.slide) / row_height();
+    long line = ui.top + (y - ui.rows.y + ui.slide) / row_height(), column = as_pictures() ? (x - ui.rows.x - px(4)) / cell_wide() : 0;
+    if (column < 0 || column >= columns()) return -1;
+    long row = line * columns() + column;
     return row < (long)ui.view_count ? row : -1;
 }
 
@@ -2357,7 +2856,7 @@ static size_t caret_at(const Edit *e, int x) {
 }
 
 static void pull_bar(int y) {
-    ui.top = (long)((long long)(y - ui.rows.y) * (long long)ui.view_count / (ui.rows.h ? ui.rows.h : 1)) - rows_shown() / 2;
+    ui.top = (long)((long long)(y - ui.rows.y) * (long long)line_total() / (ui.rows.h ? ui.rows.h : 1)) - rows_shown() / 2;
     ui.slide = 0;
     clamp_top();
     ui.dirty = 1;
@@ -2374,6 +2873,19 @@ static void turn_view(int x, int y) {
     ui.stage.x = x;
     ui.stage.y = y;
     ui.stage.moved = ui.stage.stale = ui.dirty = 1;
+}
+
+/* To the moment under `x`. */
+static void pull_time(int x) {
+    Rect t = ui.time_rect;
+    if (ui.stage.now < 0 || t.w <= 0 || ui.stage.moves[ui.stage.now].length <= 0) return;
+    double part = (double)(x - t.x) / t.w;
+    ui.stage.time = (part < 0 ? 0 : part > 1 ? 1 : part) * ui.stage.moves[ui.stage.now].length;
+    /* the very end of what begins again is its beginning */
+    if (part >= 1 && ui.stage.moves[ui.stage.now].repeats) ui.stage.time -= 0.001;
+    ui.stage.playing = 0;
+    put_view();
+    ui.dirty = 1;
 }
 
 /* Nearer or farther; an image, to the place pointed at. */
@@ -2401,6 +2913,10 @@ void ui_mouse_move(int x, int y) {
         Edit *e = ui.focus == FOCUS_FILTER ? &ui.filter : &ui.path_box;
         e->caret = caret_at(e, x);
         ui.dirty = 1;
+        return;
+    }
+    if (ui.pulling == PULL_TIME) {
+        pull_time(x);
         return;
     }
     if (ui.pulling == PULL_VIEW) {
@@ -2440,7 +2956,7 @@ void ui_mouse_up(int x, int y) {
 UiCursor ui_cursor(void) {
     if (ui.asking) return ui.hot_item >= 0 || ui.hot_answer ? CURSOR_HAND : CURSOR_ARROW;
     if (ui.hot >= 0) return button_off(ui.hot) ? CURSOR_ARROW : CURSOR_HAND;
-    if (ui.hot_tile >= 0 || ui.hot_empty || ui.pulling == PULL_VIEW || inside(ui.view_rect, ui.mouse_x, ui.mouse_y)) return CURSOR_HAND;
+    if (ui.hot_tile >= 0 || ui.hot_empty || ui.pulling == PULL_VIEW || ui.pulling == PULL_TIME || inside(ui.view_rect, ui.mouse_x, ui.mouse_y) || inside(ui.time_rect, ui.mouse_x, ui.mouse_y) || say_at(ui.mouse_x, ui.mouse_y) >= 0 || inside(ui.stage.more, ui.mouse_x, ui.mouse_y)) return CURSOR_HAND;
     return edit_at(ui.mouse_x, ui.mouse_y) ? CURSOR_TEXT : CURSOR_ARROW;
 }
 
@@ -2485,6 +3001,25 @@ void ui_mouse_down(int x, int y, uint32_t time) {
         return;
     }
     keyboard(0);
+    if (say_at(x, y) >= 0) {
+        say_other(say_at(x, y));
+        return;
+    }
+    if (ui.stage.more.w && inside(ui.stage.more, x, y)) {
+        ask(ASK_SAYS, T("What is it doing?"), NULL);
+        for (int i = 0; i < ui.stage.say_count; i++) {
+            char number[16], words[128];
+            snprintf(number, sizeof(number), "%d", i);
+            snprintf(words, sizeof(words), "%s%s", ui.stage.says[i].value != 0 ? "\xE2\x97\x8F " : "", say_words(i));
+            add_item(words, number);
+        }
+        return;
+    }
+    if (inside(ui.time_rect, x, y)) {
+        if (!ui.system.touch) ui.pulling = PULL_TIME;
+        pull_time(x);
+        return;
+    }
     if (inside(ui.view_rect, x, y)) {
         if (soon && ui.last_row == -2) {
             if (ui.system.touch) zoom_view(x, y, 2);
@@ -2508,7 +3043,7 @@ void ui_mouse_down(int x, int y, uint32_t time) {
         press(B_FOLDER);
         return;
     }
-    if (!ui.system.touch && x > ui.rows.x + ui.rows.w - px(14) && (long)ui.view_count > rows_shown()) {
+    if (!ui.system.touch && x > ui.rows.x + ui.rows.w - px(14) && line_total() > rows_shown()) {
         ui.pulling = PULL_BAR;
         pull_bar(y);
         return;
@@ -2525,19 +3060,29 @@ void ui_mouse_down(int x, int y, uint32_t time) {
     }
 }
 
+/* Another of what there is to choose from. */
+static void move_item(int by) {
+    int to = ui.item + by;
+    ui.item = to < 0 || !ui.item_count ? 0 : to >= ui.item_count ? ui.item_count - 1 : to;
+    ui.dirty = 1;
+}
+
 void ui_wheel(int x, int y, int steps) {
-    if (ui.asking) return;
+    if (ui.asking) {
+        move_item(steps);
+        return;
+    }
     if (inside(ui.view_rect, x, y)) {
         zoom_view(x, y, steps < 0 ? 1.2 : 1 / 1.2);
         return;
     }
     if (inside(ui.detail_rect, x, y)) {
         ui.detail_top += steps * 2;
-        long most = ui.detail_lines - (ui.detail_rect.h - ui.view_rect.h - px(24)) / detail_line();
+        long most = ui.detail_lines - (ui.detail_rect.h - ui.view_rect.h - ui.moves_rect.h - px(24)) / detail_line();
         if (ui.detail_top > most) ui.detail_top = most;
         if (ui.detail_top < 0) ui.detail_top = 0;
     } else {
-        ui.top += steps * 3;
+        ui.top += as_pictures() ? steps : steps * 3;
         ui.slide = 0;
         clamp_top();
         if (!ui.system.touch) ui_mouse_move(x, y); /* another row is under it now */
@@ -2555,7 +3100,7 @@ static void scroll_by(float pixels) {
     if (ui.finger.detail) {
         ui_wheel(ui.detail_rect.x, ui.detail_rect.y + ui.detail_rect.h - 1, whole);
     } else {
-        long at = ui.top * row_height() + ui.slide + whole, most = (long)ui.view_count * row_height() - ui.rows.h;
+        long at = ui.top * row_height() + ui.slide + whole, most = line_total() * row_height() - ui.rows.h;
         if (at >= most) at = most, ui.finger.speed = 0;
         if (at <= 0) at = 0, ui.finger.speed = 0;
         ui.top = at / row_height();
@@ -2573,6 +3118,7 @@ void ui_finger(int x, int y, uint32_t time, FingerStep step) {
         ui.finger.y = ui.finger.from_y = y;
         ui.finger.time = time;
         ui.finger.detail = inside(ui.detail_rect, x, y);
+        ui.finger.moment = inside(ui.time_rect, x, y) && !ui.asking;
         ui.finger.view = inside(ui.view_rect, x, y) && !ui.asking;
         ui.stage.x = x;
         ui.stage.y = y;
@@ -2587,7 +3133,16 @@ void ui_finger(int x, int y, uint32_t time, FingerStep step) {
             ui.finger.y = y;
             ui_mouse_move(-1, -1);
         }
+        if (ui.finger.dragging && ui.asking && ui.item_count) {
+            int rows = (ui.finger.y - y) / tall_of(38);
+            if (rows) move_item(rows), ui.finger.y -= rows * tall_of(38);
+        }
         if (!ui.finger.dragging || ui.asking) return;
+        if (ui.finger.moment) {
+            pull_time(x);
+            ui.finger.speed = 0;
+            return;
+        }
         if (ui.finger.view) {
             turn_view(x, y);
             ui.finger.speed = 0;
@@ -2613,7 +3168,18 @@ void ui_finger(int x, int y, uint32_t time, FingerStep step) {
     if (held && !ui.asking) ui.system.paste();
 }
 
-int ui_moving(void) { return !ui.finger.down && ui.finger.speed != 0; }
+static int scrolling(void) { return !ui.finger.down && ui.finger.speed != 0; }
+
+/* It is seen moving: nothing is over it, and it is not being looked at as an image. */
+static int showing(void) { return ui.stage.playing && has_time() && !ui.asking && !ui.busy && ui.view_rect.h > 0; }
+
+int ui_wait(void) {
+    if (scrolling()) return 16;
+    /* a texture changes with the game's ticks; a model, as often as it can be seen */
+    if (showing()) return ui.stage.now >= 0 ? 16 : 50;
+    if (ui_loading()) return 16;
+    return ui.busy ? 60 : 0;
+}
 
 int ui_back(void) {
     ui.dirty = 1;
@@ -2745,9 +3311,10 @@ void ui_text(const char *utf8, size_t bytes) {
 /* ---------- the keyboard's way through the window ---------- */
 
 enum { STOP_PATH = 1000, STOP_FILTER, STOP_LIST };
+#define STOPS_MOST 128
 
 /* All there is to stop on, in the order of reading. */
-static int all_stops(int stops[64]) {
+static int all_stops(int stops[STOPS_MOST]) {
     int n = 0, order[BUTTONS];
     for (int b = B_HOME; b <= B_FILE; b++) stops[n++] = b;
     if (ui.path_rect.h) stops[n++] = STOP_PATH;
@@ -2755,11 +3322,14 @@ static int all_stops(int stops[64]) {
     int count = bar_order(order);
     for (int i = 0; i < count; i++)
         if (ui.shown[order[i]]) stops[n++] = order[i];
-    for (int b = B_SOLID; b <= B_FLAT; b++)
+    for (int b = B_SOLID; b <= B_MOVES; b++)
         if (ui.shown[b]) stops[n++] = b;
+    for (int i = 0; i < ui.stage.say_count; i++)
+        if (ui.stage.says[i].at.w) stops[n++] = STOP_SAYS + i;
     for (int i = 0; i < TILES; i++)
         if (ui.tiles[i].h) stops[n++] = BUTTONS + i;
     if (ui.shown[B_GROUP]) stops[n++] = B_GROUP;
+    if (ui.shown[B_GRID]) stops[n++] = B_GRID;
     if (ui.filter_rect.h) stops[n++] = STOP_FILTER;
     if (!ui.cards && ui.list.h) stops[n++] = STOP_LIST;
     stops[n++] = B_LANGUAGE;
@@ -2775,7 +3345,7 @@ static void stop_on(int stop) {
 }
 
 static void next_stop(int back) {
-    int stops[64], n = all_stops(stops), at = -1;
+    int stops[STOPS_MOST], n = all_stops(stops), at = -1;
     int now = ui.focus == FOCUS_PATH ? STOP_PATH : ui.focus == FOCUS_FILTER ? STOP_FILTER : ui.focus == FOCUS_LIST ? STOP_LIST : ui.focus_id;
     for (int i = 0; i < n; i++)
         if (stops[i] == now) at = i;
@@ -2788,7 +3358,8 @@ static void next_stop(int back) {
 }
 
 static void press_stop(int stop) {
-    if (stop >= BUTTONS && stop < BUTTONS + TILES) press_tile(stop - BUTTONS);
+    if (stop >= STOP_SAYS) say_other(stop - STOP_SAYS);
+    else if (stop >= BUTTONS && stop < BUTTONS + TILES) press_tile(stop - BUTTONS);
     else if (stop >= 0 && stop < BUTTONS && ui.shown[stop] && !button_off(stop)) press(stop);
 }
 
@@ -2880,10 +3451,14 @@ void ui_key(int key, char letter, int control, int shift) {
     }
     if (key == KEY_UP || key == KEY_DOWN || key == KEY_PAGE_UP || key == KEY_PAGE_DOWN) ui.focus = FOCUS_LIST;
     switch (key) {
-    case KEY_UP: choose_row(ui.chosen - 1); break;
-    case KEY_DOWN: choose_row(ui.chosen + 1); break;
-    case KEY_PAGE_UP: choose_row(ui.chosen - rows_shown()); break;
-    case KEY_PAGE_DOWN: choose_row(ui.chosen + rows_shown()); break;
+    case KEY_UP: choose_row(ui.chosen - columns()); break;
+    case KEY_DOWN: choose_row(ui.chosen < 0 ? 0 : ui.chosen + columns()); break;
+    case KEY_LEFT:
+    case KEY_RIGHT:
+        if (columns() > 1) choose_row(ui.chosen + (key == KEY_LEFT ? -1 : 1));
+        break;
+    case KEY_PAGE_UP: choose_row(ui.chosen - rows_shown() * columns()); break;
+    case KEY_PAGE_DOWN: choose_row(ui.chosen + rows_shown() * columns()); break;
     case KEY_HOME: choose_row(0); break;
     case KEY_END: choose_row((long)ui.view_count - 1); break;
     case KEY_ENTER: activate_row(ui.chosen); break;
@@ -2905,6 +3480,13 @@ static int add_part(UiPart *out, int n, int most, UiPart p, Rect r) {
     return n + 1;
 }
 
+/* Its words, good until the window changes. */
+static const char *say_part(int i) {
+    static char words[SAYS_MOST][96];
+    snprintf(words[i], sizeof(words[i]), "%s", say_words(i));
+    return words[i];
+}
+
 int ui_parts(UiPart *out, int most) {
     int n = 0;
     if (ui.asking) {
@@ -2914,7 +3496,7 @@ int ui_parts(UiPart *out, int most) {
         return add_part(out, n, most, (UiPart){.kind = PART_ANSWER, .id = 0, .name = answer_label(0), .focused = !ui.item_count && ui.on_no}, ui.no);
     }
     n = add_part(out, n, most, (UiPart){.kind = PART_TEXT, .name = ui.header, .more = ui.summary}, ui.hero);
-    int stops[64], count = all_stops(stops);
+    int stops[STOPS_MOST], count = all_stops(stops);
     for (int i = 0; i < count; i++) {
         int s = stops[i], here = ui.focus == FOCUS_BUTTON && ui.focus_id == s;
         if (s == STOP_PATH) {
@@ -2922,11 +3504,14 @@ int ui_parts(UiPart *out, int most) {
         } else if (s == STOP_FILTER) {
             n = add_part(out, n, most, (UiPart){.kind = PART_EDIT, .id = s, .name = T("Filter the list"), .more = ui.filter.text, .focused = ui.focus == FOCUS_FILTER}, ui.filter_rect);
         } else if (s == STOP_LIST) {
-            for (long row = ui.top; row < (long)ui.view_count && row <= ui.top + rows_shown() && !ui.busy; row++) {
+            for (long row = ui.top * columns(); row < (long)ui.view_count && row < (ui.top + rows_shown() + 1) * columns() && !ui.busy; row++) {
                 size_t i_row = ui.view[row];
-                Rect r = {ui.rows.x, ui.rows.y + (int)(row - ui.top) * row_height() - ui.slide, ui.rows.w, row_height()};
+                Rect r = row_rect(row);
                 n = add_part(out, n, most, (UiPart){.kind = PART_ROW, .id = (int)row, .name = row_text(i_row), .more = T(row_kind(i_row)), .chosen = row == ui.chosen, .focused = ui.focus == FOCUS_LIST && row == ui.chosen}, r);
             }
+        } else if (s >= STOP_SAYS) {
+            int k = s - STOP_SAYS;
+            n = add_part(out, n, most, (UiPart){.kind = PART_BUTTON, .id = s, .name = say_part(k), .chosen = ui.stage.says[k].value != 0, .focused = here}, ui.stage.says[k].at);
         } else if (s >= BUTTONS) {
             n = add_part(out, n, most, (UiPart){.kind = PART_BUTTON, .id = s, .name = tile_label(s - BUTTONS), .chosen = ui.tile == s - BUTTONS, .focused = here}, ui.tiles[s - BUTTONS]);
         } else if (ui.shown[s]) {
@@ -2952,12 +3537,24 @@ void ui_part_use(PartKind kind, int id) {
 }
 
 void ui_tick(void) {
-    if (ui_moving()) {
+    if (showing()) {
+        double now = seconds_now(), by = now - ui.stage.clock;
+        ui.stage.clock = now;
+        /* the window was away, or its clock was set */
+        move_on(by < 0 ? 0 : by > 0.25 ? 0.25 : by);
+    }
+    if (scrolling()) {
         float speed = ui.finger.speed;
         scroll_by(speed * 16);
         /* it wears off */
         if (ui.finger.speed != 0) ui.finger.speed = speed * 0.95f;
         if (ui.finger.speed < 0.02f && ui.finger.speed > -0.02f) ui.finger.speed = 0;
+        ui.dirty = 1;
+    }
+    /* a few small pictures at a time: the window goes on answering */
+    double began = seconds_now();
+    for (const char *view; (view = missing_thumb()) && seconds_now() - began < 0.012;) {
+        make_thumb(view, thumb_side());
         ui.dirty = 1;
     }
     if (!ui.busy) return;
@@ -3002,6 +3599,9 @@ int ui_start(const System *system, const char *language, float scale) {
     char theme[8] = "dark", code[8] = "";
     load_word("theme", theme, sizeof(theme));
     load_word("language", code, sizeof(code));
+    char shape[16] = "pictures";
+    load_word("gallery", shape, sizeof(shape));
+    ui.grid = strcmp(shape, "list") != 0;
     apply_theme(theme);
 
     void *(*get)(const char *) = system->symbol;
@@ -3010,6 +3610,10 @@ int ui_start(const System *system, const char *language, float scale) {
     ui.engine.gallery = (ReportFn)get("kebitx_gallery");
     ui.engine.view_open = (ViewOpenFn)get("kebitx_view_open");
     ui.engine.view_draw = (ViewDrawFn)get("kebitx_view_draw");
+    ui.engine.view_moves = (ViewMovesFn)get("kebitx_view_animations");
+    ui.engine.view_put = (ViewPutFn)get("kebitx_view_put");
+    ui.engine.view_asks = (ViewMovesFn)get("kebitx_view_asks");
+    ui.engine.view_say = (ViewSayFn)get("kebitx_view_say");
     ui.engine.view_close = (void (*)(View *))get("kebitx_view_close");
     ui.engine.plan = (OneFn)get("kebitx_repair_plan");
     ui.engine.undo = (OneFn)get("kebitx_repair_undo");
@@ -3024,7 +3628,7 @@ int ui_start(const System *system, const char *language, float scale) {
     ui.engine.set_language = (int (*)(const char *))get("kebitx_set_language");
     ui.engine.languages = (const char *(*)(void))get("kebitx_languages");
     ui.engine.tr = (const char *(*)(const char *))get("kebitx_tr");
-    ui.ready = ui.engine.gallery && ui.engine.view_open && ui.engine.view_draw && ui.engine.view_close && ui.engine.report && ui.engine.world && ui.engine.plan && ui.engine.undo && ui.engine.convert_plan && ui.engine.apply && ui.engine.package && ui.engine.build &&
+    ui.ready = ui.engine.gallery && ui.engine.view_open && ui.engine.view_draw && ui.engine.view_moves && ui.engine.view_put && ui.engine.view_asks && ui.engine.view_say && ui.engine.view_close && ui.engine.report && ui.engine.world && ui.engine.plan && ui.engine.undo && ui.engine.convert_plan && ui.engine.apply && ui.engine.package && ui.engine.build &&
                ui.engine.convert && ui.engine.compare && ui.engine.places && ui.engine.string_free && ui.engine.set_language && ui.engine.languages && ui.engine.tr;
     snprintf(ui.language, sizeof(ui.language), "en");
     if (!ui.ready) {
@@ -3050,6 +3654,11 @@ void ui_step(char step, const char *other) {
     else if (step == 'g') press(B_GALLERY);
     else if (step == 'n') choose_row(ui.chosen + 1);
     else if (step == '2' && ui.stage.open) press(B_FLAT);
+    else if (step == 'v' && ui.shown[B_PLAY]) press(B_PLAY);
+    else if (step == 'V' && ui.shown[B_MOVES]) press(B_MOVES);
+    else if (step == 'l' && ui.gallery) press(B_GRID);
+    else if (step == 'o') say_other(1);
+    else if (step == 'x' && ui.stage.playing) move_on(0.3); /* as if so many seconds went by */
     else if (step == 'c') convert_it(0);
     else if (step == 'C') convert_it(1);
     else if (step == 'y') answer(1);

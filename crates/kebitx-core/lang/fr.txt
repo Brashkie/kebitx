@@ -465,3 +465,78 @@ Montre chaque modèle en 3D et chaque texture, pixel par pixel.
 Glisser pour tourner, molette pour zoomer
 Impossible de lister les modèles et textures
 Affiché avec la seule texture du même nom
+Lire
+Pause
+Animations
+Au repos
+Seul le jeu le sait, et ici cela compte pour 0 : {0}
+Montré comme quelqu'un qui marche.
+objet plat
+Le code du jeu le dessine : il n'a pas de forme propre
+Il n'a pas de forme propre : d'autres reprennent ce qu'il dit
+1 cube
+Comme dans le jeu
+Marche
+Afficher en liste
+Afficher en images
+Que fait-il ?
+Bébé
+Accroupi
+Assis
+Endormi
+Nage
+Sur une monture
+En colère
+Au sol
+Plane
+Charge
+Debout
+A une cible
+Sa forme est dans le code du jeu ou du mod
+Son code ne dit pas quelle texture : celle-ci porte son nom
+Cligne des yeux
+Porte un bloc
+Lance un sort
+Fait la fête
+Chargé
+Danse
+Attaque retardée
+Mange
+Première personne
+Broute
+Tient à gauche
+Tient à droite
+Écran partagé horizontal
+Dans l'eau
+Intéressé
+Invulnérable
+Objet équipé
+Saute
+Pond
+Lévite
+Figurine de l'inventaire
+Porte des œufs
+Se repose
+Rugit
+Effrayé
+S'ébroue
+À l'affût
+Étourdi
+En réalité virtuelle
+Écran partagé vertical
+Brandit la lance
+Peut blesser les proches
+A un cavalier
+Morsure
+Mouvement de la cape
+Charge
+Nage du bras gauche
+Nage du bras gauche
+Nage du bras droit
+Nage du bras droit
+Allongé
+Position assise
+Gonflement
+Nage
+Échelle horizontale
+Échelle verticale

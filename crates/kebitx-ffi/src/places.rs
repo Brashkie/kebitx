@@ -7,6 +7,7 @@ use kebitx_core::analyze::is_resource_pack;
 use kebitx_core::behavior::is_behavior_pack;
 use kebitx_core::filesystem::read_limited;
 use kebitx_core::manifest::{pack_at, world_packs};
+use kebitx_core::view::image_key;
 use kebitx_java::{is_java, is_mod_folder, JavaAssets};
 use std::collections::HashSet;
 use std::fs;
@@ -70,6 +71,16 @@ pub(crate) fn world_name(world: &Path) -> String {
 
 fn pack_name(pack: &Path) -> String {
     readable(&pack_at(pack).manifest.name).unwrap_or_else(|| folder_name(pack))
+}
+
+/// The picture a world or a pack shows in the game, for `kebitx_view_open`.
+fn icon_of(path: &Path) -> Option<String> {
+    if path.is_file() {
+        return Some(image_key(&format!("{}!/pack.png", path.display())));
+    }
+    let names = ["world_icon.jpeg", "pack_icon.png", "icon.png", "pack.png"];
+    let there = names.iter().map(|n| path.join(n)).find(|f| f.is_file());
+    there.map(|f| image_key(&f.display().to_string()))
 }
 
 /// Everything under these game folders that can be given a verdict or read, so a
@@ -148,13 +159,20 @@ pub fn find(bedrock: &[PathBuf], java: &[PathBuf]) -> Vec<Place> {
     out
 }
 
-/// The report of `kebitx_places`: one note per place, as `what\tname\tpath`. A
+/// The report of `kebitx_places`: one note per place, as `what\tname\tpath`, and after
+/// them `\t\tview` when it has a picture, for `kebitx_view_open`. A
 /// `what` of `Shortcut` is a game folder to browse from, and not to analyse.
 pub fn places_json() -> String {
     let java = JavaAssets::launcher_dirs();
     let mut notes: Vec<String> = find(&mojang::all_roots(), &java)
         .into_iter()
-        .map(|p| format!("{}\t{}\t{}", p.what, p.name, p.path.display()))
+        .map(|p| {
+            let place = format!("{}\t{}\t{}", p.what, p.name, p.path.display());
+            match icon_of(&p.path) {
+                Some(icon) => format!("{place}\t\t{icon}"),
+                None => place,
+            }
+        })
         .collect();
     let shortcuts = mojang::com_mojang()
         .into_iter()

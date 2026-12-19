@@ -50,6 +50,17 @@ pub fn load(file: &Path) -> Result<Option<Rgba>, String> {
     }
 }
 
+/// The picture in some bytes, whatever kind it is; `None` if it cannot be read here.
+pub fn from_bytes(bytes: &[u8]) -> Option<Rgba> {
+    if bytes.starts_with(b"\x89PNG") {
+        png::decode(bytes).ok()
+    } else if bytes.starts_with(&[0xff, 0xd8]) {
+        crate::codec::jpeg::decode(bytes).ok()
+    } else {
+        tga::decode(bytes).ok()
+    }
+}
+
 /// The images of a pack whose pixels cannot be read.
 pub fn damaged(packs: &[&Pack]) -> Vec<GraphicsIssue> {
     let files: Vec<(&Pack, PathBuf)> = packs
@@ -343,6 +354,8 @@ mod tests {
                 pivot: [0.0; 3],
                 rotation: [0.0; 3],
                 bind_pose: [0.0; 3],
+                scale: [1.0; 3],
+                inflate: None,
                 cubes,
             }],
             parent: None,

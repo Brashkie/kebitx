@@ -21,96 +21,17 @@
 //! which Bedrock has no field for.
 
 use crate::java::JavaJar;
+use kebitx_core::java_model;
+pub use kebitx_core::java_model::{model_path, Resolved};
 use kebitx_core::json::{Json, JsonMap};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// A model with its parents applied.
-#[derive(Debug, Default, Clone)]
-pub struct Resolved {
-    /// texture variable -> value (`#other` or a texture id), parents first
-    pub textures: BTreeMap<String, String>,
-    pub elements: Option<Vec<Json>>,
-    pub display: BTreeMap<String, Json>,
-    /// The chain ended in `builtin/generated`: a flat item sprite.
-    pub generated: bool,
-}
-
-/// `minecraft:block/stone` or `block/stone` -> `assets/minecraft/models/block/stone.json`.
-pub fn model_path(id: &str) -> Option<String> {
-    let (ns, path) = id.split_once(':').unwrap_or(("minecraft", id));
-    if path.is_empty() || path.contains("..") {
-        return None;
-    }
-    Some(format!("assets/{ns}/models/{path}.json"))
-}
-
-/// Read a model from the pack, else from the Java game.
-fn read_model(path: &str, pack: &Path, jar: Option<&JavaJar>) -> Option<Json> {
-    let text = match std::fs::read(pack.join(path)) {
-        Ok(b) => b,
-        Err(_) => jar?.read(path)?,
-    };
-    kebitx_core::json::parse(&String::from_utf8_lossy(&text)).ok()
-}
-
-/// The model at `path` with its parent chain applied (at most 32 deep: a
-/// loop is an error, not a hang).
+/// The model at `path` with its parents applied, from the pack, else from the Java game.
 pub fn resolve(path: &str, pack: &Path, jar: Option<&JavaJar>) -> Result<Resolved, String> {
-    let mut chain = Vec::new();
-    let mut next = Some(path.to_string());
-    let mut generated = false;
-    while let Some(p) = next.take() {
-        if chain.len() >= 32 {
-            return Err("model parents loop or nest too deep".into());
-        }
-        let model = read_model(&p, pack, jar).ok_or_else(|| format!("model not found: {p}"))?;
-        if let Some(parent) = model.get("parent").and_then(Json::as_str) {
-            let bare = parent.trim_start_matches("minecraft:");
-            if bare == "builtin/generated" {
-                generated = true;
-            } else if !bare.starts_with("builtin/") {
-                next = Some(model_path(parent).ok_or("bad parent")?);
-            }
-        }
-        chain.push(model);
-    }
-    let mut r = Resolved {
-        generated,
-        ..Default::default()
-    };
-    for model in chain.iter().rev() {
-        if let Some(t) = model.get("textures").and_then(Json::as_object) {
-            for (k, v) in t.iter() {
-                if let Some(v) = v.as_str() {
-                    r.textures.insert(k.clone(), v.to_string());
-                }
-            }
-        }
-        if let Some(e) = model.get("elements").and_then(Json::as_array) {
-            r.elements = Some(e.clone());
-        }
-        if let Some(d) = model.get("display").and_then(Json::as_object) {
-            for (k, v) in d.iter() {
-                r.display.insert(k.clone(), v.clone());
-            }
-        }
-    }
-    Ok(r)
-}
-
-impl Resolved {
-    /// `#side` followed to a texture id, if it ends in one.
-    pub fn texture(&self, reference: &str) -> Option<String> {
-        let mut cur = reference.to_string();
-        for _ in 0..32 {
-            match cur.strip_prefix('#') {
-                Some(name) => cur = self.textures.get(name)?.clone(),
-                None => return Some(cur),
-            }
-        }
-        None
-    }
+    java_model::resolve(path, &|p| {
+        std::fs::read(pack.join(p)).ok().or_else(|| jar?.read(p))
+    })
 }
 
 /// The geometry and what in it could not be checked against the game.

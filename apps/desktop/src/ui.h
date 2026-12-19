@@ -80,14 +80,16 @@ UiCursor ui_cursor(void);
 void ui_wheel(int x, int y, int steps);
 /* A finger: put down, moved, lifted. A tap is a click; what is dragged scrolls, and goes on a little. */
 void ui_finger(int x, int y, uint32_t time, FingerStep step);
-/* It is scrolling by itself: `ui_tick` is to be called about 60 times a second. */
-int ui_moving(void);
+/* In how many milliseconds `ui_tick` is to be called, and then again; 0: nothing moves by itself. */
+int ui_wait(void);
+/* Are there small pictures still to be drawn? `ui_tick` draws some. */
+int ui_loading(void);
 /* A phone's way back: 0 when there is nowhere to go back to. */
 int ui_back(void);
 void ui_key(int key, char letter, int control, int shift);
 void ui_text(const char *utf8, size_t bytes);
 void ui_note(void *note);
-/* While it is busy, a few times a second: what moves, moves. */
+/* What moves, moves: see `ui_wait`. */
 void ui_tick(void);
 
 /* What is on the window, in the order of reading, for screen readers. The texts are good until it

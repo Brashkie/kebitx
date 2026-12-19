@@ -282,9 +282,10 @@ static void settle(void) {
         return;
     }
     if (ui_dirty()) call_bool(app.view, "setNeedsDisplay:", 1);
-    if (ui_busy() && !app.ticking) {
+    int wait = ui_wait();
+    if (wait && !app.ticking) {
         app.ticking = 1;
-        dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 60 * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), NULL, on_tick);
+        dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, wait * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), NULL, on_tick);
     }
 }
 

@@ -148,6 +148,8 @@ int main(int argc, char **argv) {
         settle();
     }
     ui_draw(pixels, w, h);
+    while (ui_loading()) ui_tick();
+    ui_draw(pixels, w, h);
     int saved = save(argv[4], pixels, w, h);
     free(pixels);
     return saved == 0 ? 0 : 5;

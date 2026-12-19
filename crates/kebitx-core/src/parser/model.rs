@@ -15,7 +15,8 @@ use crate::json::Json;
 pub enum CubeUv {
     /// Box UV: one offset, the six faces unfolded around it.
     Box([f64; 2]),
-    /// Per-face UV: `(face, [u, v], [w, h])`; a negative size flips the face.
+    /// Per-face UV: `(face, [u, v], [w, h])`; a negative size flips the face. One the file does
+    /// not say is the face's own, as the game's arrow has them.
     PerFace(Vec<(String, [f64; 2], [f64; 2])>),
 }
 
@@ -46,6 +47,10 @@ pub struct Bone {
     /// Old format: how its own cubes lie, in degrees. What hangs from it does not
     /// turn with this: a fox's body lies down and its legs stay under it.
     pub bind_pose: [f64; 3],
+    /// How large it is, and what hangs from it: no Bedrock file says it, Java's code does.
+    pub scale: [f64; 3],
+    /// What it says of all its cubes: a model that inherits makes another's bone larger with it.
+    pub inflate: Option<f64>,
     pub cubes: Vec<Cube>,
 }
 
@@ -126,7 +131,8 @@ fn bones(v: Option<&Json>) -> Vec<Bone> {
             continue;
         };
         // a cube that does not say takes its bone's
-        let inflate = num(b.get("inflate")).unwrap_or(0.0);
+        let own_inflate = num(b.get("inflate"));
+        let inflate = own_inflate.unwrap_or(0.0);
         let mirror = b.get("mirror") == Some(&Json::Bool(true));
         let cubes = b
             .get("cubes")
@@ -134,10 +140,11 @@ fn bones(v: Option<&Json>) -> Vec<Bone> {
             .map(|cs| {
                 cs.iter()
                     .filter_map(|c| {
+                        let size = vec_n::<3>(c.get("size"))?;
                         Some(Cube {
                             origin: vec_n::<3>(c.get("origin")).unwrap_or([0.0; 3]),
-                            size: vec_n::<3>(c.get("size"))?,
-                            uv: uv(c.get("uv")),
+                            size,
+                            uv: uv(c.get("uv"), size),
                             inflate: num(c.get("inflate")).unwrap_or(inflate),
                             pivot: vec_n::<3>(c.get("pivot")),
                             rotation: vec_n::<3>(c.get("rotation")).unwrap_or([0.0; 3]),
@@ -157,13 +164,15 @@ fn bones(v: Option<&Json>) -> Vec<Bone> {
             pivot: vec_n::<3>(b.get("pivot")).unwrap_or([0.0; 3]),
             rotation: vec_n::<3>(b.get("rotation")).unwrap_or([0.0; 3]),
             bind_pose: vec_n::<3>(b.get("bind_pose_rotation")).unwrap_or([0.0; 3]),
+            scale: [1.0; 3],
+            inflate: own_inflate,
             cubes,
         });
     }
     out
 }
 
-fn uv(v: Option<&Json>) -> Option<CubeUv> {
+fn uv(v: Option<&Json>, [x, y, z]: [f64; 3]) -> Option<CubeUv> {
     let v = v?;
     if v.as_array().is_some() {
         return vec_n::<2>(Some(v)).map(CubeUv::Box);
@@ -172,11 +181,15 @@ fn uv(v: Option<&Json>) -> Option<CubeUv> {
         .as_object()?
         .iter()
         .filter_map(|(face, f)| {
-            Some((
-                face.clone(),
-                vec_n::<2>(f.get("uv"))?,
-                vec_n::<2>(f.get("uv_size"))?,
-            ))
+            let size = match f.get("uv_size") {
+                Some(says) => vec_n::<2>(Some(says))?,
+                None => match face.as_str() {
+                    "north" | "south" => [x, y],
+                    "east" | "west" => [z, y],
+                    _ => [x, z],
+                },
+            };
+            Some((face.clone(), vec_n::<2>(f.get("uv"))?, size))
         })
         .collect();
     Some(CubeUv::PerFace(faces))
@@ -186,6 +199,18 @@ fn uv(v: Option<&Json>) -> Option<CubeUv> {
 mod tests {
     use super::*;
     use crate::json;
+
+    /// The game's arrow: 16 long and 5 high, from the corner of its texture.
+    #[test]
+    fn a_face_that_says_no_size_has_its_own() {
+        let arrow = json::parse(
+            r#"{"minecraft:geometry": [{"description": {"identifier": "geometry.arrow"}, "bones": [{"name": "body",
+                "cubes": [{"origin": [0, -1.5, -3], "size": [0, 5, 16], "uv": {"east": {"uv": [0, 0]}}}]}]}]}"#,
+        )
+        .unwrap();
+        let uv = CubeUv::PerFace(vec![("east".into(), [0.0, 0.0], [16.0, 5.0])]);
+        assert_eq!(parse_models(&arrow)[0].bones[0].cubes[0].uv, Some(uv));
+    }
 
     #[test]
     fn both_formats_and_both_uv_kinds() {

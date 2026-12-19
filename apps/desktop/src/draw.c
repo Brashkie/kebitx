@@ -136,6 +136,7 @@ void icon_draw(Canvas *c, Icon icon, int x, int y, int size, uint32_t color) {
     static const signed char folder[] = {3, 26, 3, 6, 12, 6, 15, 10, 29, 10, 29, 26, 3, 26, 99, 99};
     static const signed char file[] = {7, 3, 19, 3, 26, 10, 26, 29, 7, 29, 7, 3, 99, 19, 3, 19, 10, 26, 10, 99, 99};
     static const signed char play[] = {9, 5, 25, 16, 9, 27, 9, 5, 99, 99};
+    static const signed char pause[] = {11, 7, 11, 25, 99, 21, 7, 21, 25, 99, 99};
     static const signed char undo[] = {12, 4, 5, 11, 12, 18, 99, 5, 11, 20, 11, 26, 16, 26, 21, 20, 27, 11, 27, 99, 99};
     static const signed char copy[] = {11, 3, 27, 3, 27, 21, 11, 21, 11, 3, 99, 11, 10, 5, 10, 5, 29, 21, 29, 21, 21, 99, 99};
     static const signed char box[] = {4, 10, 16, 4, 28, 10, 28, 23, 16, 29, 4, 23, 4, 10, 16, 16, 28, 10, 99, 16, 16, 16, 29, 99, 99};
@@ -148,11 +149,13 @@ void icon_draw(Canvas *c, Icon icon, int x, int y, int size, uint32_t color) {
     static const signed char cross[] = {7, 7, 25, 25, 99, 25, 7, 7, 25, 99, 99};
     static const signed char check[] = {6, 17, 13, 24, 27, 9, 99, 99};
     static const signed char list[] = {5, 8, 6, 8, 99, 11, 8, 28, 8, 99, 5, 16, 6, 16, 99, 11, 16, 28, 16, 99, 5, 24, 6, 24, 99, 11, 24, 28, 24, 99, 99};
+    static const signed char grid[] = {5, 5, 13, 5, 13, 13, 5, 13, 5, 5, 99, 19, 5, 27, 5, 27, 13, 19, 13, 19, 5, 99, 5, 19, 13, 19, 13, 27, 5, 27, 5, 19, 99, 19, 19, 27, 19, 27, 27, 19, 27, 19, 19, 99, 99};
     static const signed char back[] = {14, 7, 5, 16, 14, 25, 99, 5, 16, 28, 16, 99, 99};
     const signed char *path = icon == ICON_HOME      ? home
                               : icon == ICON_FOLDER  ? folder
                               : icon == ICON_FILE    ? file
                               : icon == ICON_PLAY    ? play
+                              : icon == ICON_PAUSE   ? pause
                               : icon == ICON_UNDO    ? undo
                               : icon == ICON_COPY    ? copy
                               : icon == ICON_BOX     ? box
@@ -163,6 +166,7 @@ void icon_draw(Canvas *c, Icon icon, int x, int y, int size, uint32_t color) {
                               : icon == ICON_CROSS   ? cross
                               : icon == ICON_CHECK   ? check
                               : icon == ICON_LIST    ? list
+                              : icon == ICON_GRID    ? grid
                               : icon == ICON_BACK    ? back
                               : icon == ICON_CUBE    ? cube
                               : icon == ICON_IMAGE   ? image

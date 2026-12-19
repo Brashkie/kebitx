@@ -143,6 +143,12 @@ impl JavaAssets {
         })
     }
 
+    /// The `.jar` of a version.
+    pub fn jar_path(&self, id: &str) -> Option<PathBuf> {
+        let path = self.dir.join("versions").join(id).join(format!("{id}.jar"));
+        path.is_file().then_some(path)
+    }
+
     /// Every installed version with a `.jar`: `(id, stable)`, newest first
     /// (by the build time its `version.json` declares).
     pub fn installed(&self) -> Vec<(String, bool)> {

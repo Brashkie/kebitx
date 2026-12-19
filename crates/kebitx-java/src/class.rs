@@ -107,28 +107,28 @@ enum Const {
     Other,
 }
 
-struct Reader<'a> {
-    b: &'a [u8],
-    at: usize,
+pub(crate) struct Reader<'a> {
+    pub(crate) b: &'a [u8],
+    pub(crate) at: usize,
 }
 
-type R<T> = Result<T, String>;
+pub(crate) type R<T> = Result<T, String>;
 
 impl<'a> Reader<'a> {
-    fn bytes(&mut self, n: usize) -> R<&'a [u8]> {
+    pub(crate) fn bytes(&mut self, n: usize) -> R<&'a [u8]> {
         let end = self.at.checked_add(n).ok_or("length overflow")?;
         let s = self.b.get(self.at..end).ok_or("truncated class file")?;
         self.at = end;
         Ok(s)
     }
-    fn u8(&mut self) -> R<u8> {
+    pub(crate) fn u8(&mut self) -> R<u8> {
         Ok(self.bytes(1)?[0])
     }
-    fn u16(&mut self) -> R<u16> {
+    pub(crate) fn u16(&mut self) -> R<u16> {
         let s = self.bytes(2)?;
         Ok(u16::from_be_bytes([s[0], s[1]]))
     }
-    fn u32(&mut self) -> R<u32> {
+    pub(crate) fn u32(&mut self) -> R<u32> {
         let s = self.bytes(4)?;
         Ok(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
     }

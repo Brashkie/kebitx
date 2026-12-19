@@ -33,6 +33,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "draw.h"
@@ -1024,12 +1025,24 @@ int main(int argc, char **argv) {
         }
         flush_out();
         struct pollfd fds[2] = {{app.fd, POLLIN, 0}, {app.notes[0], POLLIN, 0}};
-        int ready = poll(fds, 2, ui_busy() ? 60 : -1);
+        /* whatever comes meanwhile, what moves is called in its time */
+        static int64_t next;
+        int wait = ui_wait();
+        struct timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        int64_t now = (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+        if (wait && (next <= now - 1000 || next > now + wait)) next = now + wait;
+        int ready = poll(fds, 2, !wait ? -1 : next > now ? (int)(next - now) : 0);
         if (ready < 0) {
             if (errno == EINTR) continue;
             return 4;
         }
-        if (ready == 0) ui_tick();
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        now = (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+        if (wait && now >= next) {
+            next = now + wait;
+            ui_tick();
+        }
         if (fds[1].revents & POLLIN) {
             void *note = NULL;
             if (read(app.notes[0], &note, sizeof(note)) == (ssize_t)sizeof(note) && note) {
