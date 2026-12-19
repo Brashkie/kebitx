@@ -24,12 +24,13 @@ use crate::states::{BlockState, StateTable};
 use crate::terrain::{ConvertError, ConvertOptions, Quality};
 use crate::whole::{Go, Stage};
 use kebitx_core::nbt::{parse_level_dat, write_compound, Nbt};
-use kebitx_world::bedrock::{counted_state, encode_layers, part_layer, scan, Layer};
+use kebitx_world::bedrock::{counted_state, encode_layers, part_layer, scan_parts, Layer};
 use kebitx_world::leveldb::Db;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::Hasher;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 const PART_BLOCKS: usize = 4096;
 const TAG_DATA_3D: u8 = 43;
@@ -516,6 +517,30 @@ pub struct ToBedrock {
 }
 
 impl ToBedrock {
+    /// Adds what another file's blocks came to.
+    fn add_blocks(&mut self, o: &ToBedrock) {
+        self.proven += o.proven;
+        self.likely += o.likely;
+        self.partial += o.partial;
+        self.no_pair += o.no_pair;
+        self.air += o.air;
+        self.wet += o.wet;
+        self.java_default += o.java_default;
+        self.parts += o.parts;
+        self.other_dimensions += o.other_dimensions;
+        self.above_roof += o.above_roof;
+        self.bytes += o.bytes;
+        for (mine, theirs) in [
+            (&mut self.dropped, &o.dropped),
+            (&mut self.missing, &o.missing),
+            (&mut self.less, &o.less),
+        ] {
+            for (what, count) in theirs {
+                *mine.entry(what.clone()).or_default() += count;
+            }
+        }
+    }
+
     /// Whether what was written is what is read: every block, block entity and entity.
     pub fn reads_back(&self) -> bool {
         self.wrong == 0
@@ -610,8 +635,7 @@ struct Palette {
 }
 
 impl Palette {
-    fn number(&mut self, target: &BedrockTarget, state: &BlockState) -> u32 {
-        let entry = target.palette_entry(state, self.version);
+    fn number(&mut self, entry: Nbt) -> u32 {
         let text = entry_text(&entry);
         if let Some(n) = self.numbers.get(&text) {
             return *n;
@@ -620,6 +644,59 @@ impl Palette {
         self.entries.push(entry);
         self.numbers.insert(text, n);
         n
+    }
+}
+
+/// A Java state, and the Bedrock one it is written as.
+struct Known {
+    number: u32,
+    entry: Nbt,
+    to: Translated,
+}
+
+/// The Java states met so far, each translated once, whichever core met it first.
+struct Dictionary<'a> {
+    target: &'a BedrockTarget<'a>,
+    inner: Mutex<(Palette, HashMap<String, Arc<Known>>)>,
+}
+
+impl Dictionary<'_> {
+    fn known(&self, text: &str) -> Arc<Known> {
+        let lock = || self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = lock().1.get(text) {
+            return known.clone();
+        }
+        // outside the lock: another core may work out the same one, and it is the same
+        let to = self.target.translate(text);
+        let version = lock().0.version;
+        let entry = self.target.palette_entry(&to.state, version);
+        let mut inner = lock();
+        let number = inner.0.number(entry.clone());
+        let known = Arc::new(Known { number, entry, to });
+        let kept = inner.1.entry(text.to_string()).or_insert(known);
+        kept.clone()
+    }
+}
+
+/// What each file of a Java world gives, made on any core.
+#[derive(Default)]
+struct FromFile {
+    out: ToBedrock,
+    records: Vec<(Vec<u8>, Vec<u8>)>,
+    expected: Vec<((i32, i32, i32, i8), u64)>,
+    heights: BTreeMap<(i32, i32, i32), Column>,
+    held: Vec<(Place4, (Nbt, String))>,
+    beings: Vec<(i32, Nbt)>,
+    /// The states this file has had, to ask for each once.
+    known: HashMap<String, Arc<Known>>,
+}
+
+/// The height of each column of a chunk, as Bedrock counts it.
+struct Column([i16; 256]);
+
+impl Default for Column {
+    fn default() -> Column {
+        Column([0; 256])
     }
 }
 
@@ -703,17 +780,19 @@ pub fn convert(
         block: "water".to_string(),
         props: [("liquid_depth".to_string(), "0".to_string())].into(),
     };
-    let air = palette.number(target, &air_state);
-    let water = palette.number(target, &water_state);
+    let air = palette.number(target.palette_entry(&air_state, template.palette_version));
+    let water = palette.number(target.palette_entry(&water_state, template.palette_version));
     let inside_palette = [
         palette.entries[air as usize].clone(),
         palette.entries[water as usize].clone(),
     ];
-    // each Java state once: its number, and what it rests on
-    let mut translated: HashMap<String, (u32, Translated)> = HashMap::new();
+    let words = Dictionary {
+        target,
+        inner: Mutex::new((palette, HashMap::new())),
+    };
     let mut records: Vec<(Vec<u8>, Vec<u8>)> = template.named.clone();
     let mut expected: HashMap<(i32, i32, i32, i8), u64> = HashMap::new();
-    let mut heights: BTreeMap<(i32, i32, i32), [i16; 256]> = BTreeMap::new();
+    let mut heights: BTreeMap<(i32, i32, i32), Column> = BTreeMap::new();
     let written = |dim: i32, y: i64| {
         parts_of(dim)
             .filter(|_| template.chunks.contains_key(&dim))
@@ -724,135 +803,165 @@ pub fn convert(
     // what blocks hold, with the state of their block, and entities: written once all is read
     let mut held: BTreeMap<Place4, (Nbt, String)> = BTreeMap::new();
     let mut beings: Vec<(i32, Nbt)> = Vec::new();
-    let mut sections =
-        |dim: i32, x: i32, y: i32, z: i32, java_palette: &[String], indices: &[u16]| {
-            let (Some((lowest, count)), true) = (parts_of(dim), template.chunks.contains_key(&dim))
-            else {
-                out.other_dimensions += 1;
-                return;
-            };
-            let min_y = lowest * 16;
-            let above = y < lowest || y >= lowest + count;
-            let local: Vec<(u32, Quality, bool)> = java_palette
-                .iter()
-                .map(|text| {
-                    let (number, t) = translated.entry(text.clone()).or_insert_with(|| {
-                        let t = target.translate(text);
-                        (palette.number(target, &t.state), t)
-                    });
-                    (*number, t.quality, t.wet)
-                })
-                .collect();
-            let mut per_entry = vec![0u64; local.len()];
-            let mut blocks = vec![0u16; PART_BLOCKS];
-            let mut wet = vec![false; PART_BLOCKS];
-            let column = heights.entry((dim, x, z)).or_insert([0; 256]);
-            for (java_i, index) in indices.iter().enumerate() {
-                let entry = usize::from(*index);
-                let Some((number, _, is_wet)) = local.get(entry) else {
-                    continue;
-                };
-                per_entry[entry] += 1;
-                let (bx, by, bz) = (java_i % 16, java_i / 256, (java_i / 16) % 16);
-                let bedrock_i = bx * 256 + bz * 16 + by;
-                blocks[bedrock_i] = *index;
-                wet[bedrock_i] = *is_wet;
-                if *number != air && !above {
-                    let height = (y * 16 + by as i32 + 1 - min_y) as i16;
-                    let col = &mut column[bz * 16 + bx];
-                    *col = (*col).max(height);
-                }
-            }
-            for (entry, count) in per_entry.iter().enumerate().filter(|(_, c)| **c > 0) {
-                let (_, quality, is_wet) = local[entry];
-                match quality {
-                    Quality::Proven => out.proven += count,
-                    Quality::Likely => {
-                        out.likely += count;
-                        *out.less.entry(java_palette[entry].clone()).or_default() += count;
-                    }
-                    Quality::Partial => out.partial += count,
-                    Quality::NoPair => {
-                        out.no_pair += count;
-                        let java = &java_palette[entry];
-                        let id = java.split('|').next().unwrap_or(java);
-                        *out.missing.entry(bare(id).to_string()).or_default() += count;
-                    }
-                    Quality::Air => out.air += count,
-                }
-                if is_wet {
-                    out.wet += count;
-                }
-                if translated[&java_palette[entry]].1.java_default {
-                    out.java_default += count;
-                }
-                for p in &translated[&java_palette[entry]].1.dropped {
-                    *out.dropped.entry(p.clone()).or_default() += count;
-                }
-            }
-            let numbers = blocks.iter().map(|i| local[usize::from(*i)].0);
-            if numbers.clone().all(|n| n == air) {
-                return; // nothing but air: Bedrock saves no part for it
-            }
-            if above {
-                // Java's nether is 256 high, Bedrock's 128: what is above is not written, and said
-                out.above_roof += numbers.filter(|n| *n != air).count() as u64;
-                return;
-            }
-            let Ok(part_y) = i8::try_from(y) else {
-                return;
-            };
-            // the part's own palette: Java's entries, each as its Bedrock state, once
-            let mut used: Vec<u32> = Vec::new();
-            let mut own: HashMap<u32, u16> = HashMap::new();
-            let part_indices: Vec<u16> = numbers
-                .clone()
-                .map(|n| {
-                    *own.entry(n).or_insert_with(|| {
-                        used.push(n);
-                        (used.len() - 1) as u16
-                    })
-                })
-                .collect();
-            let part_palette: Vec<Nbt> = used
-                .iter()
-                .map(|n| palette.entries[*n as usize].clone())
-                .collect();
-            let bytes = if wet.iter().any(|w| *w) {
-                let inside: Vec<u16> = wet.iter().map(|w| u16::from(*w)).collect();
-                encode_layers(
-                    part_y,
-                    &[(&part_palette, &part_indices), (&inside_palette, &inside)],
-                )
-            } else {
-                encode_layers(part_y, &[(&part_palette, &part_indices)])
-            };
-            expected.insert(
-                (dim, x, z, part_y),
-                fingerprint(numbers.zip(wet.iter().copied())),
-            );
-            out.bytes += bytes.len() as u64;
-            records.push((chunk_key(dim, x, z, TAG_PART, Some(part_y)), bytes));
-            out.parts += 1;
+    // on any core, with a place of its own for what the file gives
+    let sections = |from: &mut FromFile,
+                    dim: i32,
+                    x: i32,
+                    y: i32,
+                    z: i32,
+                    java_palette: &[String],
+                    indices: &[u16]| {
+        let FromFile {
+            out,
+            records,
+            expected,
+            heights,
+            known,
+            ..
+        } = from;
+        let (Some((lowest, count)), true) = (parts_of(dim), template.chunks.contains_key(&dim))
+        else {
+            out.other_dimensions += 1;
+            return;
         };
+        let min_y = lowest * 16;
+        let above = y < lowest || y >= lowest + count;
+        let local: Vec<Arc<Known>> = java_palette
+            .iter()
+            .map(|text| match known.get(text) {
+                Some(k) => k.clone(),
+                None => {
+                    let k = words.known(text);
+                    known.insert(text.clone(), k.clone());
+                    k
+                }
+            })
+            .collect();
+        let mut per_entry = vec![0u64; local.len()];
+        let mut blocks = vec![0u16; PART_BLOCKS];
+        let mut wet = vec![false; PART_BLOCKS];
+        let column = &mut heights.entry((dim, x, z)).or_default().0;
+        for (java_i, index) in indices.iter().enumerate() {
+            let entry = usize::from(*index);
+            let Some(known) = local.get(entry) else {
+                continue;
+            };
+            per_entry[entry] += 1;
+            let (bx, by, bz) = (java_i % 16, java_i / 256, (java_i / 16) % 16);
+            let bedrock_i = bx * 256 + bz * 16 + by;
+            blocks[bedrock_i] = *index;
+            wet[bedrock_i] = known.to.wet;
+            if known.number != air && !above {
+                let height = (y * 16 + by as i32 + 1 - min_y) as i16;
+                let col = &mut column[bz * 16 + bx];
+                *col = (*col).max(height);
+            }
+        }
+        for (entry, count) in per_entry.iter().enumerate().filter(|(_, c)| **c > 0) {
+            let to = &local[entry].to;
+            match to.quality {
+                Quality::Proven => out.proven += count,
+                Quality::Likely => {
+                    out.likely += count;
+                    *out.less.entry(java_palette[entry].clone()).or_default() += count;
+                }
+                Quality::Partial => out.partial += count,
+                Quality::NoPair => {
+                    out.no_pair += count;
+                    let java = &java_palette[entry];
+                    let id = java.split('|').next().unwrap_or(java);
+                    *out.missing.entry(bare(id).to_string()).or_default() += count;
+                }
+                Quality::Air => out.air += count,
+            }
+            if to.wet {
+                out.wet += count;
+            }
+            if to.java_default {
+                out.java_default += count;
+            }
+            for p in &to.dropped {
+                *out.dropped.entry(p.clone()).or_default() += count;
+            }
+        }
+        let numbers = blocks.iter().map(|i| local[usize::from(*i)].number);
+        if numbers.clone().all(|n| n == air) {
+            return; // nothing but air: Bedrock saves no part for it
+        }
+        if above {
+            // Java's nether is 256 high, Bedrock's 128: what is above is not written, and said
+            out.above_roof += numbers.filter(|n| *n != air).count() as u64;
+            return;
+        }
+        let Ok(part_y) = i8::try_from(y) else {
+            return;
+        };
+        // the part's own palette: Java's entries, each as its Bedrock state, once
+        let mut part_palette: Vec<Nbt> = Vec::new();
+        let mut own: HashMap<u32, u16> = HashMap::new();
+        let part_indices: Vec<u16> = blocks
+            .iter()
+            .map(|i| {
+                let state = &local[usize::from(*i)];
+                *own.entry(state.number).or_insert_with(|| {
+                    part_palette.push(state.entry.clone());
+                    (part_palette.len() - 1) as u16
+                })
+            })
+            .collect();
+        let bytes = if wet.iter().any(|w| *w) {
+            let inside: Vec<u16> = wet.iter().map(|w| u16::from(*w)).collect();
+            encode_layers(
+                part_y,
+                &[(&part_palette, &part_indices), (&inside_palette, &inside)],
+            )
+        } else {
+            encode_layers(part_y, &[(&part_palette, &part_indices)])
+        };
+        expected.push((
+            (dim, x, z, part_y),
+            fingerprint(numbers.zip(wet.iter().copied())),
+        ));
+        out.bytes += bytes.len() as u64;
+        records.push((chunk_key(dim, x, z, TAG_PART, Some(part_y)), bytes));
+        out.parts += 1;
+    };
     let mut stopped = false;
-    kebitx_world::java::scan(
+    let files = kebitx_world::java::scan_files(
         source,
         &mut |done, total| {
             stopped = !go(Stage::Reading, done, total);
             !stopped
         },
-        &mut sections,
-        &mut |dim, be, state| {
+        &sections,
+        &|from: &mut FromFile, dim, be, state| {
             let at = |k: &str| be.get(k).and_then(Nbt::as_i64);
             if let (Some(x), Some(y), Some(z)) = (at("x"), at("y"), at("z")) {
                 let place = (dim, x as i32, y as i32, z as i32);
-                held.insert(place, (be.clone(), state.unwrap_or("").to_string()));
+                let state = state.unwrap_or("").to_string();
+                from.held.push((place, (be.clone(), state)));
             }
         },
-        Some(&mut |dim, entity| beings.push((dim, entity.clone()))),
+        &|from: &mut FromFile, dim, entity| from.beings.push((dim, entity.clone())),
     )
     .map_err(ConvertError::Read)?;
+    for file in files.into_iter().flatten() {
+        out.add_blocks(&file.out);
+        records.extend(file.records);
+        expected.extend(file.expected);
+        held.extend(file.held);
+        beings.extend(file.beings);
+        for (chunk, column) in file.heights {
+            let kept = heights.entry(chunk).or_default();
+            for (mine, theirs) in kept.0.iter_mut().zip(column.0) {
+                *mine = (*mine).max(theirs);
+            }
+        }
+    }
+    let (palette, translated) = words
+        .inner
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
     if stopped || !go(Stage::Writing, 0, 1) {
         return Err(ConvertError::Cancelled);
     }
@@ -865,7 +974,7 @@ pub fn convert(
             let (dim, x, y, z) = *place;
             // a section that is not there, or above what Bedrock has: no block to be on
             let block = match translated.get(state) {
-                Some((_, t)) if written(dim, i64::from(y)) => t.state.block.as_str(),
+                Some(known) if written(dim, i64::from(y)) => known.to.state.block.as_str(),
                 _ => "air",
             };
             let half = half_of(carrier, state, (x, z));
@@ -942,7 +1051,7 @@ pub fn convert(
     for ((dim, x, z), column) in &heights {
         let chunk = &template.chunks[dim];
         let mut data = Vec::with_capacity(512 + chunk.biomes.len());
-        for h in column {
+        for h in column.0 {
             data.extend_from_slice(&h.to_le_bytes());
         }
         data.extend_from_slice(&chunk.biomes);
@@ -984,21 +1093,26 @@ pub fn convert(
     // ---- read back with the world reader: every part, as it was meant
     let mut seen = 0usize;
     let (mut held_back, mut beings_back) = (0, 0);
-    let mut part_back = |dim: i32, x: i32, y: i8, z: i32, layer: &Layer| {
+    // each part read back on any core, and told here whether it is as it was meant
+    let part_back = |dim: i32, x: i32, y: i8, z: i32, layer: &Layer| {
         let meant = expected.get(&(dim, x, z, y));
         let numbers: Option<Vec<u32>> = (0..layer.palette_len())
             .map(|e| {
                 let text = layer.state_text(e)?;
-                palette.numbers.get(&text).copied()
+                palette.numbers.get(&*text).copied()
             })
             .collect();
         let inside = match layer.inside() {
             Some(l) => l.indices().map(|i| {
-                i.iter()
+                // each entry of the palette is asked once, not each block
+                let wet: Vec<bool> = (0..l.palette_len())
                     .map(|e| {
-                        l.state_text(usize::from(*e))
+                        l.state_text(e)
                             .is_some_and(|t| t.starts_with("minecraft:water|"))
                     })
+                    .collect();
+                i.iter()
+                    .map(|e| wet.get(usize::from(*e)).copied().unwrap_or(false))
                     .collect::<Vec<bool>>()
             }),
             None => Some(vec![false; PART_BLOCKS]),
@@ -1012,17 +1126,21 @@ pub fn convert(
             )),
             _ => None,
         };
+        meant.is_some() && got.as_ref() == meant
+    };
+    let mut told = |right: bool| {
         seen += 1;
-        if meant.is_some() && got.as_ref() == meant {
+        if right {
             out.verified += PART_BLOCKS as u64;
         } else {
             out.wrong += PART_BLOCKS as u64;
         }
     };
-    let whole = scan(
+    let whole = scan_parts(
         to,
         &mut |done, total| go(Stage::Checking, done, total),
-        &mut part_back,
+        &part_back,
+        &mut told,
         &mut |dim, be| {
             let at = |k: &str| be.get(k).and_then(Nbt::as_i64).unwrap_or(0) as i32;
             let meant = held_written.get(&(dim, at("x"), at("y"), at("z")));

@@ -1,0 +1,564 @@
+//! What is seen: the models and textures of the packs, what looks wrong in them, and each one
+//! drawn for the window.
+
+use crate::{cancelled, Lines};
+use kebitx_core::explain::{self, Confidence};
+use kebitx_core::filesystem::{all_files, asset_stem, discover_models};
+use kebitx_core::graphics::{self, GraphicsIssue};
+use kebitx_core::i18n::{tf, tr};
+use kebitx_core::image::probe;
+use kebitx_core::json::{self, Json};
+use kebitx_core::manifest::{pack_at, world_packs, Pack, PackKind};
+use kebitx_core::optimize::{self, OptIssue};
+use kebitx_core::par::par_map;
+use kebitx_core::parser::model::parse_models;
+use kebitx_core::vanilla::VanillaCatalog;
+use kebitx_core::view::{image_key, model_key};
+use kebitx_java::modset::Progress;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// Something that looks wrong, or that explains how something looks.
+pub(crate) struct Sight {
+    /// Information: it may well be so on purpose.
+    pub(crate) note: bool,
+    pub(crate) what: String,
+    /// Each time it was seen, in a line.
+    pub(crate) lines: Vec<String>,
+    pub(crate) fix: String,
+    /// What it is about: files, entities, bones.
+    pub(crate) places: Vec<String>,
+    /// What to show of it, for `kebitx_view_open`; or nothing.
+    pub(crate) view: String,
+}
+
+impl Sight {
+    /// As the window reads a cause: how many, what, how to fix it, what it touches, what to show.
+    pub(crate) fn cause(&self) -> String {
+        let clean = |s: &str| s.replace(['\t', '\n'], " ");
+        format!(
+            "{}\t{}\t{}\t{}\t{}",
+            self.lines.len(),
+            clean(&self.what),
+            clean(&self.fix),
+            self.places.join("\n").replace('\t', " "),
+            clean(&self.view)
+        )
+    }
+
+    fn new(note: bool, what: String, fix: String, places: Vec<String>, view: String) -> Sight {
+        let line = match places.first().filter(|p| !what.contains(p.as_str())) {
+            Some(place) => format!("{place}: {what} ({fix})"),
+            None => format!("{what} ({fix})"),
+        };
+        Sight {
+            note,
+            what,
+            lines: vec![line],
+            fix,
+            places,
+            view,
+        }
+    }
+}
+
+/// Everything seen in these packs, the surest first.
+pub(crate) fn sights(packs: &[Pack], catalog: &VanillaCatalog) -> Vec<Sight> {
+    let (drawn, heavy) = std::thread::scope(|s| {
+        let heavy = s.spawn(|| optimize::run(packs));
+        (graphics::check(packs, catalog), heavy.join())
+    });
+    let mut out: Vec<(Confidence, Sight)> = drawn
+        .issues
+        .iter()
+        .map(|i| of_graphics(i, &drawn.images))
+        .collect();
+    let heavy = heavy.map(|r| r.issues).unwrap_or_default();
+    out.extend(heavy.iter().map(|i| of_size(packs, i)));
+    out.sort_by_key(|(confidence, s)| (s.note, *confidence));
+    // the same thing seen in many places is one thing to fix
+    let mut kept: Vec<Sight> = Vec::new();
+    let mut at: HashMap<(String, String), usize> = HashMap::new();
+    for (_, s) in out {
+        let key = (s.what.clone(), s.fix.clone());
+        match at.get(&key) {
+            Some(i) => {
+                for p in s.places {
+                    if !kept[*i].places.contains(&p) {
+                        kept[*i].places.push(p);
+                    }
+                }
+                kept[*i].lines.extend(s.lines);
+            }
+            None => {
+                at.insert(key, kept.len());
+                kept.push(s);
+            }
+        }
+    }
+    kept
+}
+
+/// The end of a path: the whole of it is among the places.
+fn short(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn of_graphics(i: &GraphicsIssue, images: &HashMap<String, PathBuf>) -> (Confidence, Sight) {
+    let mut view = String::new();
+    let image_of = |geometry: &String| {
+        images
+            .get(&geometry.to_ascii_lowercase())
+            .map(PathBuf::as_path)
+    };
+    let bone_of = |bone: &String| tf("Bone: {0}", &[bone]);
+    let (what, places) = match i {
+        GraphicsIssue::UvOutside {
+            geometry,
+            file,
+            cubes,
+            bone,
+            which,
+            model,
+            ..
+        } => {
+            view = model_key(model, geometry, image_of(geometry), which);
+            (
+                tf(
+                    "{0}: {1} cube(s) show what is outside their image",
+                    &[geometry, cubes],
+                ),
+                vec![file.clone(), bone_of(bone)],
+            )
+        }
+        GraphicsIssue::Stretched {
+            geometry,
+            texture,
+            declared,
+            image,
+            entities,
+            model,
+            picture,
+        } => {
+            view = model_key(model, geometry, Some(picture), &[]);
+            let mut places = vec![texture.clone(), geometry.clone()];
+            places.extend(entities.iter().cloned());
+            (
+                tf(
+                    "{0}: stretched, the image is {1} × {2} and the model expects {3} × {4}",
+                    &[
+                        &short(texture),
+                        &image.0,
+                        &image.1,
+                        &declared[0],
+                        &declared[1],
+                    ],
+                ),
+                places,
+            )
+        }
+        GraphicsIssue::AnimationBones {
+            entity,
+            animation,
+            missing,
+        } => (
+            tf("The animation {0} moves nothing", &[animation]),
+            std::iter::once(entity.clone())
+                .chain(missing.iter().map(bone_of))
+                .collect(),
+        ),
+        GraphicsIssue::BoneParentMissing {
+            geometry,
+            file,
+            bone,
+            parent,
+        } => (
+            tf(
+                "{0}: the bone {1} hangs from {2}, which is not there",
+                &[geometry, bone, parent],
+            ),
+            vec![file.clone()],
+        ),
+        GraphicsIssue::DuplicateBones {
+            geometry,
+            file,
+            bones,
+        } => (
+            tf(
+                "{0}: more than one bone called {1}",
+                &[geometry, &bones.join(", ")],
+            ),
+            vec![file.clone()],
+        ),
+        GraphicsIssue::InvertedCubes {
+            geometry,
+            file,
+            cubes,
+            bone,
+            which,
+            model,
+        } => {
+            view = model_key(model, geometry, image_of(geometry), which);
+            (
+                tf("{0}: {1} cube(s) inside out", &[geometry, cubes]),
+                vec![file.clone(), bone_of(bone)],
+            )
+        }
+        GraphicsIssue::FightingFaces {
+            geometry,
+            file,
+            texture,
+            pairs,
+            bone,
+            which,
+            model,
+            picture,
+        } => {
+            view = model_key(model, geometry, Some(picture), which);
+            (
+                tf(
+                    "{0}: {1} pair(s) of faces fight for the same place",
+                    &[geometry, pairs],
+                ),
+                vec![file.clone(), texture.clone(), bone_of(bone)],
+            )
+        }
+        GraphicsIssue::UnpaintedCubes {
+            geometry,
+            file,
+            texture,
+            of,
+            which,
+            model,
+            picture,
+        } => {
+            view = model_key(model, geometry, Some(picture), which);
+            (
+                tf(
+                    "{0}: {1} of {2} cubes have nothing painted",
+                    &[geometry, &which.len(), of],
+                ),
+                vec![file.clone(), texture.clone()],
+            )
+        }
+        GraphicsIssue::DamagedImage { file, .. } => (
+            tf("{0}: the image is damaged", &[&short(file)]),
+            vec![file.clone()],
+        ),
+        GraphicsIssue::FlipbookFrames {
+            texture,
+            there,
+            asked,
+            image,
+        } => {
+            view = image_key(image);
+            (
+                tf(
+                    "{0}: asks for {1} frames, and the image has {2}",
+                    &[&short(texture), asked, there],
+                ),
+                vec![texture.clone()],
+            )
+        }
+        GraphicsIssue::EmptyCubes {
+            geometry,
+            file,
+            cubes,
+        } => (
+            tf("{0}: {1} cube(s) of size 0", &[geometry, cubes]),
+            vec![file.clone()],
+        ),
+        GraphicsIssue::AnimationScale {
+            animation,
+            file,
+            bone,
+            value,
+        } => {
+            let [x, y, z] = value;
+            let size = if x == y && y == z {
+                x.to_string()
+            } else {
+                format!("{x}, {y}, {z}")
+            };
+            (
+                tf(
+                    "{0}: the bone {1} is scaled to {2}",
+                    &[animation, bone, &size],
+                ),
+                vec![file.clone()],
+            )
+        }
+        GraphicsIssue::ShaderNeedsModifiedClient { pack, files } => (
+            tf("{0}: {1} compiled shader(s)", &[pack, files]),
+            vec![pack.clone()],
+        ),
+        GraphicsIssue::VibrantVisuals { pack, parts } => (
+            tf("{0}: Vibrant Visuals ({1})", &[pack, &parts.join(", ")]),
+            vec![pack.clone()],
+        ),
+    };
+    let e = explain::graphics(i);
+    let sight = Sight::new(i.is_info(), what, e.fix, places, view);
+    (e.confidence, sight)
+}
+
+fn of_size(packs: &[Pack], i: &OptIssue) -> (Confidence, Sight) {
+    let file = |pack: &str, path: &str| {
+        packs
+            .iter()
+            .find(|p| p.folder == pack)
+            .map(|p| image_key(&p.root.join(path)))
+            .unwrap_or_default()
+    };
+    let (what, place, view) = match i {
+        OptIssue::BigIcon {
+            pack,
+            width,
+            height,
+            ..
+        } => (
+            tf("{0}: the icon is {1} × {2}", &[pack, width, height]),
+            format!("{pack}/pack_icon.png"),
+            file(pack, "pack_icon.png"),
+        ),
+        OptIssue::BigTexture {
+            pack,
+            path,
+            width,
+            height,
+            video_bytes,
+        } => (
+            tf(
+                "{0}: {1} × {2}, {3} MB of video memory",
+                &[&short(path), width, height, &(video_bytes >> 20)],
+            ),
+            format!("{pack}/{path}"),
+            file(pack, path),
+        ),
+        OptIssue::MislabelledImage {
+            pack,
+            path,
+            content,
+        } => (
+            tf(
+                "{0}: the image is really a {1}",
+                &[&short(path), &format!("{content:?}").to_uppercase()],
+            ),
+            format!("{pack}/{path}"),
+            file(pack, path),
+        ),
+        OptIssue::HeavyModel {
+            geometry,
+            file,
+            cubes,
+            bones,
+        } => (
+            tf("{0}: {1} cubes in {2} bones", &[geometry, cubes, bones]),
+            file.clone(),
+            String::new(),
+        ),
+    };
+    let e = explain::optimize(i);
+    let sight = Sight::new(true, what, e.fix, vec![place], view);
+    (e.confidence, sight)
+}
+
+/// The packs of a pack or a world.
+fn packs_of(root: &Path) -> Vec<Pack> {
+    if kebitx_core::analyze::is_world(root) {
+        world_packs(root)
+    } else {
+        vec![pack_at(root)]
+    }
+}
+
+/// Is there any model or texture to look at?
+pub(crate) fn has_any(packs: &[Pack]) -> bool {
+    packs
+        .iter()
+        .filter(|p| p.manifest.kind == PackKind::Resources)
+        .any(|p| p.root.join("models").is_dir() || p.root.join("textures").is_dir())
+}
+
+/// Every model and texture of a pack or a world: a report with a note for each, as
+/// `what\tname\tsize\twhere\tview`.
+pub(crate) fn gallery(root: &Path, go: Progress) -> Option<String> {
+    if !root.is_dir() {
+        return None;
+    }
+    if !go(tr("Looking for models and textures"), 0, 2) {
+        return Some(cancelled(root));
+    }
+    let packs = packs_of(root);
+    let rps: Vec<&Pack> = packs
+        .iter()
+        .filter(|p| p.manifest.kind == PackKind::Resources)
+        .collect();
+    let catalog = VanillaCatalog::discover().unwrap_or_else(VanillaCatalog::empty);
+    let textures = graphics::pairs_in(&packs, &catalog).textures();
+    let images = graphics::images_of(&rps);
+    let same_name = by_name(&images);
+    let place = |p: &Pack, f: &Path| {
+        let rel = f.strip_prefix(&p.root).unwrap_or(f).to_string_lossy();
+        format!("{}/{}", p.folder, rel.replace('\\', "/"))
+    };
+    let files: Vec<(&Pack, PathBuf)> = rps
+        .iter()
+        .flat_map(|p| discover_models(&p.root).into_iter().map(move |f| (*p, f)))
+        .collect();
+    let models = par_map(&files, |(p, f)| {
+        let root = kebitx_core::snapshot::read_to_string(f)
+            .ok()
+            .and_then(|s| json::parse(&s).ok());
+        let found = root.map(|r| parse_models(&r)).unwrap_or_default();
+        let lines: Vec<String> = found
+            .iter()
+            .map(|m| {
+                let texture = textures.get(&m.identifier.to_ascii_lowercase());
+                let mut image = texture.and_then(|t| images.get(&asset_stem(t)));
+                let cubes: usize = m.bones.iter().map(|b| b.cubes.len()).sum();
+                let mut about = match texture {
+                    Some(t) => t.clone(),
+                    None => tr("Its texture is chosen while playing, or by a block").to_string(),
+                };
+                if image.is_none() {
+                    // not proof, and said so: only to see it with colours
+                    let name = m.identifier.to_ascii_lowercase();
+                    let name = name.rsplit('.').next().unwrap_or(&name);
+                    image = same_name.get(name).copied().flatten();
+                    if image.is_some() {
+                        about = format!(
+                            "{about}\x1f{}",
+                            tr("Shown with the only texture of the same name")
+                        );
+                    }
+                }
+                note(
+                    "Model",
+                    &m.identifier,
+                    &tf("{0} cubes", &[&cubes]),
+                    &format!("{}\x1f{about}", place(p, f)),
+                    &model_key(f, &m.identifier, image.map(PathBuf::as_path), &[]),
+                )
+            })
+            .collect();
+        lines
+    });
+    if !go(tr("Looking for models and textures"), 1, 2) {
+        return Some(cancelled(root));
+    }
+    let pictures: Vec<(&Pack, PathBuf)> = rps
+        .iter()
+        .flat_map(|p| {
+            all_files(&p.root.join("textures"))
+                .into_iter()
+                .map(move |f| (*p, f))
+        })
+        .collect();
+    let pictures = par_map(&pictures, |(p, f)| {
+        let info = probe(f)?;
+        let name = f
+            .strip_prefix(p.root.join("textures"))
+            .unwrap_or(f)
+            .to_string_lossy()
+            .replace('\\', "/");
+        Some(note(
+            "Texture",
+            &name,
+            &format!("{} × {}", info.width, info.height),
+            &place(p, f),
+            &image_key(f),
+        ))
+    });
+    let mut notes: Vec<String> = models.into_iter().flatten().collect();
+    let models = notes.len();
+    notes.sort_by_key(|n| n.to_lowercase());
+    let mut pictures: Vec<String> = pictures.into_iter().flatten().collect();
+    pictures.sort_by_key(|n| n.to_lowercase());
+    let lines = Lines {
+        kind: tr("Models and textures").to_string(),
+        broken: 0,
+        summary: vec![
+            tf("Models: {0}", &[&models]),
+            tf("Textures: {0}", &[&pictures.len()]),
+        ],
+        problems: Vec::new(),
+        notes: notes.into_iter().chain(pictures).collect(),
+        extra: vec![
+            ("world_view".to_string(), Json::Bool(true)),
+            ("gallery".to_string(), Json::Bool(true)),
+        ],
+    };
+    Some(lines.json(root))
+}
+
+/// Images by the last part of their name; `None` for a name more than one has.
+fn by_name(images: &HashMap<String, PathBuf>) -> HashMap<&str, Option<&PathBuf>> {
+    let mut out: HashMap<&str, Option<&PathBuf>> = HashMap::new();
+    for (stem, file) in images {
+        let name = stem.rsplit('/').next().unwrap_or(stem);
+        out.entry(name)
+            .and_modify(|f| *f = None)
+            .or_insert(Some(file));
+    }
+    out
+}
+
+fn note(what: &str, name: &str, size: &str, more: &str, view: &str) -> String {
+    let clean = |s: &str| s.replace(['\t', '\n'], " ");
+    format!(
+        "{what}\t{}\t{}\t{}\t{}",
+        clean(name),
+        clean(size),
+        clean(more),
+        clean(view)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kebitx_core::view::View;
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(name)
+    }
+
+    #[test]
+    fn what_looks_wrong_is_said_and_can_be_seen() {
+        let packs = kebitx_core::manifest::packs_in(&fixture("world_graphics"));
+        let all = sights(&packs, &VanillaCatalog::empty());
+        assert!(all.iter().any(|s| !s.note) && all.iter().any(|s| s.note));
+        // what may be so on purpose comes last
+        assert!(all.windows(2).all(|w| w[0].note <= w[1].note));
+        for s in &all {
+            assert_eq!(s.cause().matches('\t').count(), 4, "{}", s.cause());
+            assert!(!s.fix.is_empty());
+        }
+        let seen: Vec<&Sight> = all.iter().filter(|s| !s.view.is_empty()).collect();
+        assert!(!seen.is_empty());
+        for s in seen {
+            assert!(View::open(&s.view).is_some(), "{}", s.view);
+        }
+    }
+
+    #[test]
+    fn the_gallery_lists_every_model_and_opens_them() {
+        let text = gallery(&fixture("horse_pack"), &mut |_, _, _| true).unwrap();
+        let report = json::parse(&text).unwrap();
+        let notes = report.get("notes").and_then(Json::as_array).unwrap();
+        assert!(!notes.is_empty());
+        for n in notes.iter().filter_map(Json::as_str) {
+            let parts: Vec<&str> = n.split('\t').collect();
+            assert_eq!(parts.len(), 5, "{n}");
+            if parts[0] == "Model" && !parts[2].starts_with("0 ") {
+                assert!(View::open(parts[4]).is_some(), "{n}");
+            }
+        }
+        assert!(gallery(&fixture("nowhere"), &mut |_, _, _| true).is_none());
+        let stopped = gallery(&fixture("horse_pack"), &mut |_, _, _| false).unwrap();
+        assert!(stopped.contains("cancelled"));
+    }
+}

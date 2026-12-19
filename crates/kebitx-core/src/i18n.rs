@@ -154,13 +154,23 @@ mod tests {
             ("crates/kebitx-ffi/src/project.rs", "tr(\""),
             ("crates/kebitx-ffi/src/package.rs", "tf(\""),
             ("crates/kebitx-ffi/src/package.rs", "tr(\""),
-            ("apps/desktop/src/win32.c", "T(\""),
+            ("crates/kebitx-ffi/src/visual.rs", "tf("),
+            ("crates/kebitx-ffi/src/visual.rs", "tr(\""),
+            ("apps/desktop/src/win32.c", "ui_tr(\""),
             ("apps/desktop/src/ui.c", "T(\""),
         ];
         let mut seen = 0;
         for (file, marker) in sources {
             let text = std::fs::read_to_string(root.join(file)).expect(file);
             for piece in text.split(marker).skip(1) {
+                // `tf(` may have its text on the next line
+                let Some(piece) = (if marker == "tf(" {
+                    piece.trim_start().strip_prefix('"')
+                } else {
+                    Some(piece)
+                }) else {
+                    continue;
+                };
                 // up to the closing quote; an escaped one does not end it
                 let mut end = 0;
                 let bytes = piece.as_bytes();

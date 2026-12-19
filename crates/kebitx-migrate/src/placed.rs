@@ -597,13 +597,13 @@ pub fn learn(
             };
             let palette = (0..layer.palette_len())
                 .filter_map(|p| layer.state_text(p))
-                .map(|text| grid.number(text, table))
+                .map(|text| grid.number(text.to_string(), table))
                 .collect();
             let inside = layer.inside().and_then(|inner| {
                 let indices = inner.indices().filter(|i| !i.is_empty())?;
                 let palette = (0..inner.palette_len())
                     .filter_map(|p| inner.state_text(p))
-                    .map(|text| grid.number(text, table))
+                    .map(|text| grid.number(text.to_string(), table))
                     .collect();
                 Some((palette, indices))
             });

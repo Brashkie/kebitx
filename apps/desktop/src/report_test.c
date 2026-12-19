@@ -51,6 +51,20 @@ static void an_empty_report_is_a_report(void) {
     report_free(&r);
 }
 
+static void reads_what_looks_wrong(void) {
+    Report r;
+    CHECK(report_parse("{\"kind\":\"k\",\"notes\":[\"n\"],\"dead\":[\"d\"],\"looks\":[\"l\"],\"problems\":[\"p\"],"
+                       "\"note_causes\":[\"1\\tn\\t\\t\\t\"],\"look_causes\":[\"1\\tl\\tf\\tp\\tmodel|x\"],\"gallery\":true}",
+                       &r) == 0);
+    CHECK(r.row_count == 4 && r.cause_count == 2 && r.gallery);
+    const char *order = "pldn";
+    for (size_t i = 0; i < r.row_count && i < 4; i++) CHECK(r.rows[i].text[0] == order[i]);
+    CHECK(r.rows[1].is_look && !r.rows[1].is_dead && !r.rows[1].is_problem);
+    CHECK(r.causes[0].is_look && strcmp(r.causes[0].text, "1\tl\tf\tp\tmodel|x") == 0);
+    CHECK(!r.causes[1].is_look && !r.causes[1].is_dead);
+    report_free(&r);
+}
+
 static void reads_a_repair(void) {
     Report r;
     const char *preview =
@@ -192,6 +206,7 @@ int main(void) {
     reads_unicode();
     an_empty_report_is_a_report();
     reads_a_repair();
+    reads_what_looks_wrong();
     reads_places();
     reads_causes_and_packages();
     reads_a_world();

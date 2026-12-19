@@ -9,9 +9,11 @@
 
 use crate::leveldb::{Damage, Db};
 use kebitx_core::filesystem::read_limited;
-use kebitx_core::nbt::{parse_level_dat, read_compound, Nbt};
-use std::collections::{BTreeMap, HashSet};
+use kebitx_core::nbt::{compound_end, parse_level_dat, read_compound, Nbt};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 const SUBCHUNK_BLOCKS: usize = 4096;
 /// The names of what is not there, in either edition.
@@ -90,6 +92,35 @@ pub struct World {
 impl World {
     pub fn total_blocks(&self) -> u64 {
         self.blocks.values().sum()
+    }
+
+    /// What another part of the same world has, added to this one.
+    fn add(&mut self, other: World) {
+        let sum = |to: &mut BTreeMap<String, u64>, from: BTreeMap<String, u64>| {
+            for (key, n) in from {
+                *to.entry(key).or_default() += n;
+            }
+        };
+        sum(&mut self.blocks, other.blocks);
+        sum(&mut self.block_states, other.block_states);
+        sum(&mut self.wet_blocks, other.wet_blocks);
+        sum(&mut self.entities, other.entities);
+        sum(&mut self.block_entities, other.block_entities);
+        for (key, tag) in other.state_types {
+            self.state_types.entry(key).or_insert(tag);
+        }
+        for (dim, part) in other.dimensions {
+            self.dimensions.entry(dim).or_default().subchunks += part.subchunks;
+        }
+        let (to, from) = (&mut self.sizes, other.sizes);
+        to.terrain += from.terrain;
+        to.entities += from.entities;
+        to.block_entities += from.block_entities;
+        to.players += from.players;
+        to.other += from.other;
+        self.players += other.players;
+        self.old_subchunks += other.old_subchunks;
+        self.unreadable += other.unreadable;
     }
 
     /// Every kind of air: on any list it would be first, and it is what is not there.
@@ -191,10 +222,49 @@ pub fn counted_state(name: &str, states: Option<&Nbt>) -> String {
 /// The first layer of a chunk part: the blocks. A second one, if any, holds what is inside
 /// them: the water of a waterlogged block.
 pub struct Layer<'a> {
-    palette: Vec<Nbt>,
+    palette: Vec<Arc<PaletteEntry>>,
     bits: usize,
     words: &'a [u8],
     inside: Option<Box<Layer<'a>>>,
+}
+
+/// A block and its states, as a palette has them.
+struct PaletteEntry {
+    nbt: Nbt,
+    name: String,
+    /// As `World::block_states` counts them.
+    text: Arc<str>,
+}
+
+/// More than a world has, and no more than this is kept.
+const MOST_KEPT: usize = 1 << 15;
+
+thread_local! {
+    /// The entries this thread has read, by their very bytes: a world has some thousands of
+    /// them, millions of times.
+    static READ: RefCell<HashMap<Box<[u8]>, Arc<PaletteEntry>>> = RefCell::default();
+}
+
+/// An entry of a palette at the start of `bytes`, and its size.
+fn palette_entry(bytes: &[u8]) -> Result<(Arc<PaletteEntry>, usize), ()> {
+    let raw = compound_end(bytes).map(|end| &bytes[..end]);
+    let there = raw.and_then(|raw| READ.with_borrow(|read| read.get(raw).cloned()));
+    if let (Some(entry), Some(raw)) = (there, raw) {
+        return Ok((entry, raw.len()));
+    }
+    let (nbt, used) = read_compound(bytes).map_err(|_| ())?;
+    let name = text_of(&nbt, "name").ok_or(())?.to_string();
+    let text = counted_state(&name, nbt.get("states")).into();
+    let entry = Arc::new(PaletteEntry { nbt, name, text });
+    if raw.is_some_and(|raw| raw.len() == used) {
+        READ.with_borrow_mut(|read| {
+            if read.len() >= MOST_KEPT {
+                read.clear();
+            }
+            read.insert(bytes[..used].into(), entry.clone());
+        });
+    }
+    Ok((entry, used))
 }
 
 /// One layer from `at`, and where it ends.
@@ -230,9 +300,8 @@ fn layer_at(value: &[u8], mut at: usize) -> Result<(Layer<'_>, usize), ()> {
     }
     let mut palette = Vec::with_capacity(palette_size);
     for _ in 0..palette_size {
-        let (nbt, used) = read_compound(value.get(at..).ok_or(())?).map_err(|_| ())?;
-        text_of(&nbt, "name").ok_or(())?;
-        palette.push(nbt);
+        let (entry, used) = palette_entry(value.get(at..).ok_or(())?)?;
+        palette.push(entry);
         at += used;
     }
     let layer = Layer {
@@ -286,16 +355,16 @@ impl<'a> Layer<'a> {
     }
     /// The block of an entry of the palette.
     pub fn name(&self, entry: usize) -> Option<&str> {
-        text_of(self.palette.get(entry)?, "name")
+        Some(&self.palette.get(entry)?.name)
     }
-    /// The block and its states, as `World::block_states` counts them.
     /// An entry of the palette, as the game saved it.
     pub fn entry(&self, entry: usize) -> Option<&Nbt> {
-        self.palette.get(entry)
+        Some(&self.palette.get(entry)?.nbt)
     }
-    pub fn state_text(&self, entry: usize) -> Option<String> {
-        let nbt = self.palette.get(entry)?;
-        Some(counted_state(text_of(nbt, "name")?, nbt.get("states")))
+    /// The block and its states, as `World::block_states` counts them. The same entry read again
+    /// on the same thread gives the same text, not only an equal one.
+    pub fn state_text(&self, entry: usize) -> Option<Arc<str>> {
+        Some(self.palette.get(entry)?.text.clone())
     }
     /// How many blocks each entry of the palette has. `Err` is damage.
     fn counts(&self) -> Result<Vec<u64>, ()> {
@@ -303,20 +372,8 @@ impl<'a> Layer<'a> {
         if self.palette.is_empty() {
             return Ok(counts);
         }
-        let Some(per_word) = 32usize.checked_div(self.bits) else {
-            counts[0] = SUBCHUNK_BLOCKS as u64;
-            return Ok(counts);
-        };
-        let mask = (1u32 << self.bits) - 1;
-        let mut left = SUBCHUNK_BLOCKS;
-        let (words, _) = self.words.as_chunks::<4>();
-        for word in words {
-            let mut w = u32::from_le_bytes(*word);
-            for _ in 0..per_word.min(left) {
-                *counts.get_mut((w & mask) as usize).ok_or(())? += 1;
-                w >>= self.bits;
-            }
-            left = left.saturating_sub(per_word);
+        for index in self.indices().ok_or(())? {
+            counts[usize::from(index)] += 1;
         }
         Ok(counts)
     }
@@ -326,24 +383,42 @@ impl<'a> Layer<'a> {
         if self.palette.is_empty() {
             return Some(Vec::new());
         }
-        let Some(per_word) = 32usize.checked_div(self.bits) else {
-            return Some(vec![0; SUBCHUNK_BLOCKS]);
-        };
-        let mask = (1u32 << self.bits) - 1;
-        let mut out = Vec::with_capacity(SUBCHUNK_BLOCKS);
         let (words, _) = self.words.as_chunks::<4>();
-        for word in words {
-            let mut w = u32::from_le_bytes(*word);
-            for _ in 0..per_word.min(SUBCHUNK_BLOCKS - out.len()) {
-                let index = w & mask;
-                if index as usize >= self.palette.len() {
-                    return None;
-                }
-                out.push(index as u16);
-                w >>= self.bits;
-            }
+        let mut out = vec![0u16; SUBCHUNK_BLOCKS];
+        match self.bits {
+            0 => {}
+            1 => unpack::<1, 32>(words, &mut out),
+            2 => unpack::<2, 16>(words, &mut out),
+            3 => unpack::<3, 10>(words, &mut out),
+            4 => unpack::<4, 8>(words, &mut out),
+            5 => unpack::<5, 6>(words, &mut out),
+            6 => unpack::<6, 5>(words, &mut out),
+            8 => unpack::<8, 4>(words, &mut out),
+            16 => unpack::<16, 2>(words, &mut out),
+            _ => return None,
         }
-        Some(out)
+        let highest = out.iter().fold(0, |most, index| most.max(*index));
+        (usize::from(highest) < self.palette.len()).then_some(out)
+    }
+}
+
+/// `PER` numbers of `BITS` bits from each word, the lowest first. A loop for each width, where the
+/// compiler knows both, is three times one that asks at every number: it becomes vectors.
+fn unpack<const BITS: usize, const PER: usize>(words: &[[u8; 4]], out: &mut [u16]) {
+    let mask = ((1u32 << BITS) - 1) as u16;
+    let (whole, rest) = out.as_chunks_mut::<PER>();
+    for (to, word) in whole.iter_mut().zip(words) {
+        let word = u32::from_le_bytes(*word);
+        for (i, to) in to.iter_mut().enumerate() {
+            *to = (word >> (i * BITS)) as u16 & mask;
+        }
+    }
+    // the last word of a width that does not divide the part has some to spare
+    if let Some(word) = words.get(whole.len()) {
+        let word = u32::from_le_bytes(*word);
+        for (i, to) in rest.iter_mut().enumerate() {
+            *to = (word >> (i * BITS)) as u16 & mask;
+        }
     }
 }
 
@@ -421,26 +496,36 @@ fn count_subchunk(
                 .or_default() += n;
         }
     }
-    for (entry, count) in layer.counts()?.into_iter().enumerate() {
-        if count > 0 {
-            let name = layer.name(entry).ok_or(())?.to_string();
-            let state = layer.state_text(entry).ok_or(())?;
-            if let Some(Nbt::Compound(states)) = layer.palette[entry].get("states") {
-                for (key, value) in states {
-                    let tag = match value {
-                        Nbt::Byte(_) => 1,
-                        Nbt::Short(_) => 2,
-                        Nbt::Int(_) => 3,
-                        Nbt::Long(_) => 4,
-                        Nbt::String(_) => 8,
-                        _ => continue,
-                    };
-                    state_types.entry(format!("{name}|{key}")).or_insert(tag);
-                }
-            }
-            *blocks.entry(name).or_default() += count;
-            *block_states.entry(state).or_default() += count;
+    let add = |map: &mut BTreeMap<String, u64>, key: &str, n: u64| match map.get_mut(key) {
+        Some(sum) => *sum += n,
+        None => {
+            map.insert(key.to_string(), n);
         }
+    };
+    for (entry, count) in layer.palette.iter().zip(layer.counts()?) {
+        if count == 0 {
+            continue;
+        }
+        // a state already counted had its types looked at
+        let states = entry.nbt.get("states");
+        if let (Some(Nbt::Compound(states)), false) =
+            (states, block_states.contains_key(&*entry.text))
+        {
+            for (key, value) in states {
+                let tag = match value {
+                    Nbt::Byte(_) => 1,
+                    Nbt::Short(_) => 2,
+                    Nbt::Int(_) => 3,
+                    Nbt::Long(_) => 4,
+                    Nbt::String(_) => 8,
+                    _ => continue,
+                };
+                let name = &entry.name;
+                state_types.entry(format!("{name}|{key}")).or_insert(tag);
+            }
+        }
+        add(blocks, &entry.name, count);
+        add(block_states, &entry.text, count);
     }
     Ok(true)
 }
@@ -463,12 +548,82 @@ pub fn scan(
     actor: &mut RecordVisit,
 ) -> Result<bool, String> {
     let mut db = Db::open(&world_dir.join("db"))?;
-    let mut dims: std::collections::HashMap<Vec<u8>, i32> = std::collections::HashMap::new();
-    let mut actors: Vec<(Vec<u8>, Nbt)> = Vec::new();
-    let mut inside: Vec<(i32, Nbt)> = Vec::new();
+    let mut records = Records::default();
     let finished = db.for_each(
-        &mut |key, value| {
-            if let Some(rest) = key.strip_prefix(b"digp") {
+        &mut |key, value| match classify(key) {
+            Key::Chunk { x, z, dim, tag } if is_part(key, tag) => {
+                if let Ok(Some(layer)) = first_layer(value) {
+                    part(dim, x, key[key.len() - 1] as i8, z, &layer);
+                }
+            }
+            kind => records.read(key, &kind, value),
+        },
+        step,
+    );
+    records.tell(block_entity, actor);
+    Ok(finished)
+}
+
+/// What [`scan_parts`] makes of a chunk part, on any core: what [`PartVisit`] is told.
+pub type PartWork<'a, T> = dyn Fn(i32, i32, i8, i32, &Layer) -> T + Sync + 'a;
+
+/// [`scan`] on every core: `work` reads each chunk part on one of them, and `part` is given what
+/// it made of each, in the order `scan` tells them, on this one.
+pub fn scan_parts<T: Send>(
+    world_dir: &Path,
+    step: &mut dyn FnMut(usize, usize) -> bool,
+    work: &PartWork<T>,
+    part: &mut dyn FnMut(T),
+    block_entity: &mut RecordVisit,
+    actor: &mut RecordVisit,
+) -> Result<bool, String> {
+    let mut db = Db::open(&world_dir.join("db"))?;
+    let mut records = Records::default();
+    let finished = db.map_live(
+        &|live| {
+            let (mut parts, mut here) = (Vec::new(), Records::default());
+            for (key, value) in live {
+                match classify(key) {
+                    Key::Chunk { x, z, dim, tag } if is_part(key, tag) => {
+                        if let Ok(Some(layer)) = first_layer(value) {
+                            parts.push(work(dim, x, key[key.len() - 1] as i8, z, &layer));
+                        }
+                    }
+                    kind => here.read(key, &kind, value),
+                }
+            }
+            (parts, here)
+        },
+        &mut |(parts, here)| {
+            parts.into_iter().for_each(&mut *part);
+            records.add(here);
+        },
+        step,
+    );
+    records.tell(block_entity, actor);
+    Ok(finished)
+}
+
+/// A part's key has one more byte than a chunk's own.
+fn is_part(key: &[u8], tag: u8) -> bool {
+    tag == TAG_SUBCHUNK && matches!(key.len(), 10 | 14)
+}
+
+/// What a world holds that is not blocks, kept until all of it is read: where an entity is
+/// comes apart from it.
+#[derive(Default)]
+struct Records {
+    dims: std::collections::HashMap<Vec<u8>, i32>,
+    actors: Vec<(Vec<u8>, Nbt)>,
+    block_entities: Vec<(i32, Nbt)>,
+    inside: Vec<(i32, Nbt)>,
+}
+
+impl Records {
+    fn read(&mut self, key: &[u8], kind: &Key, value: &[u8]) {
+        match kind {
+            Key::ActorIndex => {
+                let rest = &key[b"digp".len()..];
                 let dim = if rest.len() == 12 {
                     i32_at(rest, 8).unwrap_or(0)
                 } else {
@@ -476,44 +631,44 @@ pub fn scan(
                 };
                 let (ids, _) = value.as_chunks::<8>();
                 for id in ids {
-                    dims.insert(id.to_vec(), dim);
+                    self.dims.insert(id.to_vec(), dim);
                 }
-                return;
             }
-            match classify(key) {
-                Key::Actor => {
-                    if let Ok((nbt, _)) = read_compound(value) {
-                        actors.push((key[b"actorprefix".len()..].to_vec(), nbt));
-                    }
+            Key::Actor => {
+                if let Ok((nbt, _)) = read_compound(value) {
+                    let id = key[b"actorprefix".len()..].to_vec();
+                    self.actors.push((id, nbt));
                 }
-                Key::Chunk { x, z, dim, tag } => match tag {
-                    // a part's key has one more byte than a chunk's own
-                    TAG_SUBCHUNK if matches!(key.len(), 10 | 14) => {
-                        let y = key[key.len() - 1] as i8;
-                        if let Ok(Some(layer)) = first_layer(value) {
-                            part(dim, x, y, z, &layer);
-                        }
-                    }
-                    TAG_BLOCK_ENTITIES => {
-                        compounds(value, |nbt| block_entity(dim, nbt));
-                    }
-                    TAG_ENTITIES => {
-                        compounds(value, |nbt| inside.push((dim, nbt.clone())));
-                    }
-                    _ => {}
-                },
+            }
+            Key::Chunk { dim, tag, .. } => match *tag {
+                TAG_BLOCK_ENTITIES => {
+                    compounds(value, |nbt| self.block_entities.push((*dim, nbt.clone())));
+                }
+                TAG_ENTITIES => {
+                    compounds(value, |nbt| self.inside.push((*dim, nbt.clone())));
+                }
                 _ => {}
-            }
-        },
-        step,
-    );
-    for (id, nbt) in &actors {
-        actor(dims.get(id).copied().unwrap_or(0), nbt);
+            },
+            _ => {}
+        }
     }
-    for (dim, nbt) in &inside {
-        actor(*dim, nbt);
+    fn add(&mut self, other: Records) {
+        self.dims.extend(other.dims);
+        self.actors.extend(other.actors);
+        self.block_entities.extend(other.block_entities);
+        self.inside.extend(other.inside);
     }
-    Ok(finished)
+    fn tell(&self, block_entity: &mut RecordVisit, actor: &mut RecordVisit) {
+        for (dim, nbt) in &self.block_entities {
+            block_entity(*dim, nbt);
+        }
+        for (id, nbt) in &self.actors {
+            actor(self.dims.get(id).copied().unwrap_or(0), nbt);
+        }
+        for (dim, nbt) in &self.inside {
+            actor(*dim, nbt);
+        }
+    }
 }
 
 /// Every block entity of a world, with its dimension: [`scan`] for those alone.
@@ -605,95 +760,115 @@ pub fn inspect(
     };
     read_level_dat(world_dir, &mut world);
     let mut chunks: HashSet<(i32, i32, i32)> = HashSet::new();
-    let finished = db.for_each(
-        &mut |key, value| {
-            let size = value.len() as u64;
-            match classify(key) {
-                Key::Actor => {
-                    world.sizes.entities += size;
-                    match read_compound(value) {
-                        Ok((nbt, _)) => {
-                            let id = text_of(&nbt, "identifier").unwrap_or("?");
-                            *world.entities.entry(id.to_string()).or_default() += 1;
-                        }
-                        Err(_) => world.unreadable += 1,
-                    }
-                }
-                Key::ActorIndex => world.sizes.entities += size,
-                Key::Player => {
-                    world.sizes.players += size;
-                    world.players += 1;
-                }
-                Key::Named => world.sizes.other += size,
-                Key::Chunk { x, z, dim, tag } => {
-                    let dimension = world.dimensions.entry(dim).or_default();
-                    if chunks.insert((dim, x, z)) {
-                        let b = &mut dimension.bounds;
-                        if dimension.chunks == 0 {
-                            *b = Bounds {
-                                min_x: x,
-                                max_x: x,
-                                min_z: z,
-                                max_z: z,
-                            };
-                        } else {
-                            b.min_x = b.min_x.min(x);
-                            b.max_x = b.max_x.max(x);
-                            b.min_z = b.min_z.min(z);
-                            b.max_z = b.max_z.max(z);
-                        }
-                        dimension.chunks += 1;
-                    }
-                    match tag {
-                        TAG_SUBCHUNK => {
-                            world.sizes.terrain += size;
-                            dimension.subchunks += 1;
-                            match count_subchunk(
-                                value,
-                                &mut world.blocks,
-                                &mut world.block_states,
-                                &mut world.state_types,
-                                &mut world.wet_blocks,
-                            ) {
-                                Ok(true) => {}
-                                Ok(false) => world.old_subchunks += 1,
-                                Err(()) => world.unreadable += 1,
-                            }
-                        }
-                        TAG_BLOCK_ENTITIES => {
-                            world.sizes.block_entities += size;
-                            let map = &mut world.block_entities;
-                            let whole = compounds(value, |nbt| {
-                                let id = text_of(nbt, "id").unwrap_or("?");
-                                *map.entry(id.to_string()).or_default() += 1;
-                            });
-                            if !whole {
-                                world.unreadable += 1;
-                            }
-                        }
-                        TAG_ENTITIES => {
-                            world.sizes.entities += size;
-                            let map = &mut world.entities;
-                            let whole = compounds(value, |nbt| {
-                                let id = text_of(nbt, "identifier").unwrap_or("?");
-                                *map.entry(id.to_string()).or_default() += 1;
-                            });
-                            if !whole {
-                                world.unreadable += 1;
-                            }
-                        }
-                        _ => world.sizes.terrain += size,
-                    }
-                }
+    let finished = db.map_live(
+        &|live| {
+            let (mut world, mut chunks) = (World::default(), HashSet::new());
+            for (key, value) in live {
+                count_record(key, value, &mut world, &mut chunks);
             }
+            (world, chunks)
+        },
+        &mut |(part, here)| {
+            world.add(part);
+            chunks.extend(here);
         },
         step,
     );
     if !finished {
         return Ok(None);
     }
+    for (dim, x, z) in chunks {
+        let dimension = world.dimensions.entry(dim).or_default();
+        let b = &mut dimension.bounds;
+        if dimension.chunks == 0 {
+            *b = Bounds {
+                min_x: x,
+                max_x: x,
+                min_z: z,
+                max_z: z,
+            };
+        } else {
+            b.min_x = b.min_x.min(x);
+            b.max_x = b.max_x.max(x);
+            b.min_z = b.min_z.min(z);
+            b.max_z = b.max_z.max(z);
+        }
+        dimension.chunks += 1;
+    }
     world.damage = db.damage.clone();
     Ok(Some(world))
+}
+
+/// One key of a world and its value, counted.
+fn count_record(
+    key: &[u8],
+    value: &[u8],
+    world: &mut World,
+    chunks: &mut HashSet<(i32, i32, i32)>,
+) {
+    let size = value.len() as u64;
+    match classify(key) {
+        Key::Actor => {
+            world.sizes.entities += size;
+            match read_compound(value) {
+                Ok((nbt, _)) => {
+                    let id = text_of(&nbt, "identifier").unwrap_or("?");
+                    *world.entities.entry(id.to_string()).or_default() += 1;
+                }
+                Err(_) => world.unreadable += 1,
+            }
+        }
+        Key::ActorIndex => world.sizes.entities += size,
+        Key::Player => {
+            world.sizes.players += size;
+            world.players += 1;
+        }
+        Key::Named => world.sizes.other += size,
+        Key::Chunk { x, z, dim, tag } => {
+            let dimension = world.dimensions.entry(dim).or_default();
+            chunks.insert((dim, x, z));
+            match tag {
+                TAG_SUBCHUNK => {
+                    world.sizes.terrain += size;
+                    dimension.subchunks += 1;
+                    match count_subchunk(
+                        value,
+                        &mut world.blocks,
+                        &mut world.block_states,
+                        &mut world.state_types,
+                        &mut world.wet_blocks,
+                    ) {
+                        Ok(true) => {}
+                        Ok(false) => world.old_subchunks += 1,
+                        Err(()) => world.unreadable += 1,
+                    }
+                }
+                TAG_BLOCK_ENTITIES => {
+                    world.sizes.block_entities += size;
+                    let map = &mut world.block_entities;
+                    let whole = compounds(value, |nbt| {
+                        let id = text_of(nbt, "id").unwrap_or("?");
+                        *map.entry(id.to_string()).or_default() += 1;
+                    });
+                    if !whole {
+                        world.unreadable += 1;
+                    }
+                }
+                TAG_ENTITIES => {
+                    world.sizes.entities += size;
+                    let map = &mut world.entities;
+                    let whole = compounds(value, |nbt| {
+                        let id = text_of(nbt, "identifier").unwrap_or("?");
+                        *map.entry(id.to_string()).or_default() += 1;
+                    });
+                    if !whole {
+                        world.unreadable += 1;
+                    }
+                }
+                _ => world.sizes.terrain += size,
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -924,7 +1099,7 @@ mod tests {
                 layer.name(kinds - 1),
                 Some(format!("minecraft:b{}", kinds - 1).as_str())
             );
-            assert_eq!(layer.state_text(0).unwrap(), "minecraft:b0|pillar_axis=y");
+            assert_eq!(&*layer.state_text(0).unwrap(), "minecraft:b0|pillar_axis=y");
             // and counts as any part the game saved
             let (mut blocks, mut states) = (BTreeMap::new(), BTreeMap::new());
             let mut types = BTreeMap::new();

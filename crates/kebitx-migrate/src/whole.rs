@@ -144,6 +144,54 @@ pub fn convert(request: &Request, go: Go) -> Result<Outcome, ConvertError> {
     outcome
 }
 
+/// What both games say, whichever way a world goes: each part is read on a core of its own.
+struct Words {
+    table: blocks::BlockTable,
+    states: states::StateTable,
+    kept: Learned,
+    items: ItemTable,
+    entities: beings::EntityTable,
+    types: BlockEntityTypes,
+}
+
+fn words(install: &Path, jar: &crate::java::JavaJar) -> Words {
+    let lang = lang::BedrockLang::from_install(install);
+    let kept = Learned::embedded();
+    // a panic in one is a bug: it goes on here, and nothing is quietly left out
+    fn of<T>(handle: std::thread::ScopedJoinHandle<T>) -> T {
+        handle
+            .join()
+            .unwrap_or_else(|e| std::panic::resume_unwind(e))
+    }
+    let (table, states, items, entities, types) = std::thread::scope(|s| {
+        let java = s.spawn(|| blocks::java_side(jar));
+        let bedrock = s.spawn(|| blocks::bedrock_side(install, &lang.en));
+        let proofs = s.spawn(|| states::game_proofs(install));
+        let props = s.spawn(|| states::java_props(jar));
+        let items = s.spawn(|| ItemTable::new(jar, &lang.en));
+        let entities = s.spawn(|| beings::EntityTable::new(jar, &lang.en));
+        let types = s.spawn(|| BlockEntityTypes::from_jar(jar));
+        let (mut proofs, mut props) = (of(proofs), of(props));
+        kept.apply_to(&mut proofs);
+        kept.extend_props(&mut props);
+        (
+            blocks::build(&of(java), &of(bedrock)),
+            states::StateTable::new(proofs, props),
+            of(items),
+            of(entities),
+            of(types),
+        )
+    });
+    Words {
+        table,
+        states,
+        kept,
+        items,
+        entities,
+        types,
+    }
+}
+
 fn to_java(request: &Request, go: Go) -> Result<Outcome, ConvertError> {
     let source = &request.source;
     terrain::check_paths(source, &request.to)?;
@@ -154,22 +202,9 @@ fn to_java(request: &Request, go: Go) -> Result<Outcome, ConvertError> {
     let data_version = data_version(&jar).ok_or_else(|| ConvertError::NoVersion(jar.id.clone()))?;
     // its name, seed and spawn: one small file, and not the whole world
     let world = kebitx_world::bedrock::level_info(source);
-    let lang = lang::BedrockLang::from_install(&install);
-    let table = blocks::build(
-        &blocks::java_side(&jar),
-        &blocks::bedrock_side(&install, &lang.en),
-    );
-    let kept = Learned::embedded();
-    let mut proofs = states::game_proofs(&install);
-    kept.apply_to(&mut proofs);
-    let water_proven = placed::water_proven(&kept.water);
-    let mut java_props = states::java_props(&jar);
-    kept.extend_props(&mut java_props);
-    let state_table = states::StateTable::new(proofs, java_props);
-    let items = ItemTable::new(&jar, &lang.en);
-    let entity_types = BlockEntityTypes::from_jar(&jar);
+    let said = words(&install, &jar);
+    let water_proven = placed::water_proven(&said.kept.water);
     let loot = java_loot_tables(&jar);
-    let entity_table = beings::EntityTable::new(&jar, &lang.en);
     let [x, y, z] = world.spawn.unwrap_or([0, 64, 0]);
     let info = WorldInfo {
         name: request
@@ -183,17 +218,17 @@ fn to_java(request: &Request, go: Go) -> Result<Outcome, ConvertError> {
         spawn: [x, if (-64..320).contains(&y) { y } else { 64 }, z],
     };
     let tables = Tables {
-        blocks: &table,
-        states: &state_table,
+        blocks: &said.table,
+        states: &said.states,
         water_proven,
         held: Held {
-            blocks: &table,
-            items: &items,
-            types: &entity_types,
+            blocks: &said.table,
+            items: &said.items,
+            types: &said.types,
             loot: &loot,
             only_proven: request.options.only_proven,
         },
-        entities: &entity_table,
+        entities: &said.entities,
     };
     let done = terrain::convert(source, &request.to, &info, &tables, &request.options, go)?;
     Ok(Outcome::ToJava {
@@ -211,36 +246,23 @@ fn to_bedrock(request: &Request, go: Go) -> Result<Outcome, ConvertError> {
         return Err(ConvertError::Cancelled);
     }
     let Games { install, jar } = games()?;
-    let lang = lang::BedrockLang::from_install(&install);
-    let table = blocks::build(
-        &blocks::java_side(&jar),
-        &blocks::bedrock_side(&install, &lang.en),
-    );
-    let kept = Learned::embedded();
-    let mut proofs = states::game_proofs(&install);
-    kept.apply_to(&mut proofs);
-    let mut java_props = states::java_props(&jar);
-    kept.extend_props(&mut java_props);
-    let state_table = states::StateTable::new(proofs, java_props);
+    let said = words(&install, &jar);
     let drops = to_bedrock::java_block_drops(&jar);
     let target = BedrockTarget {
-        blocks: &table,
-        states: &state_table,
-        learned: &kept,
+        blocks: &said.table,
+        states: &said.states,
+        learned: &said.kept,
         drops: &drops,
     };
-    let items = ItemTable::new(&jar, &lang.en);
     let loot_refs = loot::LootRefs::build(&install, &jar);
-    let entity_table = beings::EntityTable::new(&jar, &lang.en);
     let definitions = Definitions::from_install(&install);
-    let types = BlockEntityTypes::from_jar(&jar);
     let carrier = Carrier::new(
         &target,
-        &items,
+        &said.items,
         &loot_refs,
-        &entity_table,
+        &said.entities,
         &definitions,
-        &types,
+        &said.types,
     );
     let name = request
         .name

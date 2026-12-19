@@ -129,7 +129,7 @@ Accueil
 Ouvrir un dossier...
 Ouvrir un fichier...
 Analyser
-Aperçu
+Voir la réparation
 Appliquer...
 Annuler la réparation...
 Afficher le dossier
@@ -411,3 +411,57 @@ Choisissez un dossier ou un fichier, ou ouvrez un .mcpack, .mcaddon ou .mcworld 
 Autoriser l'accès
 Fichier
 Filtrer la liste
+elles scintillent : le jeu dessine l'une ou l'autre au hasard ; déplacez-en une un peu (0.01 suffit) ou donnez-lui un inflate
+ils ne se voient pas, sauf si le matériau ignore la transparence ; peignez-les sur la texture, corrigez leur UV ou supprimez-les
+le jeu peut afficher la texture manquante ; exportez à nouveau l'image en PNG ({0})
+les images au-delà de la fin n'affichent rien ou une autre texture ; ajoutez-les à l'image ou retirez-les de la liste
+ces faces montrent des pixels transparents ou faux ; ramenez leurs UV dans le canevas, ou agrandissez texture_width/height et l'image
+la texture est déformée ; redimensionnez l'image à la proportion {0}:{1}, ou déclarez sa vraie taille dans le modèle
+cette partie ne bouge jamais ; nommez les os dans l'animation comme dans le modèle, ou utilisez une animation faite pour ce modèle
+l'os est attaché à la racine et ne suit pas le corps ; ajoutez un os nommé {0}, ou choisissez un parent existant
+les animations et les règles de visibilité n'en atteignent qu'un ; renommez les copies
+ces cubes sont dessinés à l'envers : vus de l'extérieur, ils disparaissent presque (parfois exprès, comme le réticule d'un viseur) ; sinon, mettez toutes les tailles en positif et un inflate d'au moins -taille/2
+ils ne sont jamais dessinés ; sans danger, mais on peut les supprimer
+l'os disparaît pendant cette animation ; si cette partie doit rester visible, voilà la cause
+l'os devient énorme pendant cette animation ; si le résultat est mauvais, cette échelle en est la cause
+le jeu normal ignore les shaders compilés : le pack ne change rien ; utilisez plutôt un pack Vibrant Visuals (atmospherics, lighting, ...)
+visible seulement sur un appareil compatible Vibrant Visuals, choisi dans les réglages vidéo ; ailleurs, le monde est comme sans lui
+le jeu l'affiche en petit ; un PNG de 256×256 est identique et bien plus léger
+sans souci sur PC, mais une grande part de la mémoire vidéo d'un téléphone ; si ce détail est inutile, réduisez-la de moitié (en gardant la proportion)
+le contenu n'est pas ce que dit le nom : pas de transparence, et les outils qui s'y fient le lisent mal ; convertissez-le en vrai PNG
+chaque cube est dessiné à chaque image ; sur un téléphone modeste, plusieurs à la fois réduisent la fluidité : fusionnez ou supprimez les cubes cachés
+Os : {0}
+{0} : {1} cube(s) montrent ce qui est hors de leur image
+{0} : déformée, l'image fait {1} × {2} et le modèle attend {3} × {4}
+L'animation {0} ne fait rien bouger
+{0} : l'os {1} est attaché à {2}, qui n'existe pas
+{0} : plus d'un os nommé {1}
+{0} : {1} cube(s) à l'envers
+{0} : {1} paire(s) de faces se disputent la même place
+{0} : {1} cubes sur {2} sans rien de peint
+{0} : l'image est endommagée
+{0} : demande {1} images et le fichier en a {2}
+{0} : {1} cube(s) de taille 0
+{0} : l'os {1} passe à l'échelle {2}
+{0} : {1} shader(s) compilé(s)
+{0} : Vibrant Visuals ({1})
+{0} : {1} × {2}, {3} Mo de mémoire vidéo
+{0} : l'icône fait {1} × {2}
+{0} : l'image est en fait du {1}
+{0} : {1} cubes dans {2} os
+Recherche de modèles et de textures
+Vérification des modèles et des textures
+Sa texture est choisie en jeu, ou par un bloc
+{0} cubes
+Modèles et textures
+Modèles : {0}
+Textures : {0}
+Modèle
+Texture
+Défaut visuel
+1 défaut visuel
+{0} défauts visuels
+Montre chaque modèle en 3D et chaque texture, pixel par pixel.
+Glisser pour tourner, molette pour zoomer
+Impossible de lister les modèles et textures
+Affiché avec la seule texture du même nom

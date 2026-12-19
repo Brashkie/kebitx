@@ -652,7 +652,7 @@ static void on_key(const u8 *e) {
     static const struct {
         u32 sym;
         int key;
-    } keys[] = {{0xFF08, KEY_BACK},  {0xFF09, KEY_TAB},     {0xFF0D, KEY_ENTER},     {0xFF8D, KEY_ENTER}, {0xFF1B, KEY_ESCAPE}, {0xFF50, KEY_HOME}, {0xFF51, KEY_LEFT},
+    } keys[] = {{0xFF08, KEY_BACK},  {0xFF09, KEY_TAB},     {0xFE20, KEY_TAB}, {0xFF0D, KEY_ENTER},     {0xFF8D, KEY_ENTER}, {0xFF1B, KEY_ESCAPE}, {0xFF50, KEY_HOME}, {0xFF51, KEY_LEFT},
                 {0xFF52, KEY_UP},    {0xFF53, KEY_RIGHT},   {0xFF54, KEY_DOWN},      {0xFF55, KEY_PAGE_UP}, {0xFF56, KEY_PAGE_DOWN}, {0xFF57, KEY_END}, {0xFFC2, KEY_F5},
                 {0xFFFF, KEY_DELETE}};
     u16 state = get16(e + 28);
@@ -665,7 +665,7 @@ static void on_key(const u8 *e) {
     if (!sym) return;
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
         if (keys[i].sym != sym) continue;
-        ui_key(keys[i].key, 0, control, shift);
+        ui_key(keys[i].key == KEY_HOME && (state & 8) ? KEY_FRONT : keys[i].key, 0, control, shift);
         return;
     }
     if (control) {
@@ -806,6 +806,9 @@ static void on_event(const u8 *e) {
         else if (e[1] == 4 || e[1] == 5) ui_wheel(x, y, e[1] == 4 ? -1 : 1);
         else if (e[1] == 2) ask_selection(1, app.atom_utf8, app.time); /* the middle button pastes what is selected */
         break;
+    case 5:
+        if (e[1] == 1) ui_mouse_up(x, y);
+        break;
     case 6: ui_mouse_move(x, y); break;
     case 12: app.exposed = 1; break;
     case 22: /* ConfigureNotify */
@@ -900,7 +903,7 @@ static void make_window(float scale) {
     if (app.h > app.screen_h) app.h = app.screen_h;
     app.window = new_id();
     /* keys, buttons, the pointer's way, what has to be drawn again, and the window's size */
-    u32 events = (1u << 0) | (1u << 2) | (1u << 6) | (1u << 15) | (1u << 17);
+    u32 events = (1u << 0) | (1u << 2) | (1u << 3) | (1u << 6) | (1u << 15) | (1u << 17);
     request(1, 0, 10); /* CreateWindow, with the screen's own depth and visual */
     put32(app.window);
     put32(app.root);

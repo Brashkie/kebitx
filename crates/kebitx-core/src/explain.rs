@@ -123,38 +123,54 @@ pub fn graphics(i: &GraphicsIssue) -> Explanation {
     match i {
         GraphicsIssue::UvOutside { .. } => ex(
             High,
-            "those faces show transparent or wrong pixels; move their UVs inside the canvas, or enlarge texture_width/height and the image",
+            tr("those faces show transparent or wrong pixels; move their UVs inside the canvas, or enlarge texture_width/height and the image"),
         ),
         GraphicsIssue::Stretched { declared, .. } => ex(
             High,
-            format!("the texture is deformed; resize the image to a {}:{} proportion, or declare its real size in the model", declared[0], declared[1]),
+            tf("the texture is deformed; resize the image to a {0}:{1} proportion, or declare its real size in the model", &[&declared[0], &declared[1]]),
         ),
         GraphicsIssue::AnimationBones { .. } => {
-            ex(High, "that part never moves; name the bones in the animation as the model names them, or use an animation made for this model")
+            ex(High, tr("that part never moves; name the bones in the animation as the model names them, or use an animation made for this model"))
         }
         GraphicsIssue::BoneParentMissing { parent, .. } => {
-            ex(High, format!("the bone hangs from the root and does not follow the body; add a bone named {parent}, or name an existing one as parent"))
+            ex(High, tf("the bone hangs from the root and does not follow the body; add a bone named {0}, or name an existing one as parent", &[parent]))
         }
-        GraphicsIssue::DuplicateBones { .. } => ex(Medium, "animations and visibility rules reach only one of them; rename the copies"),
+        GraphicsIssue::DuplicateBones { .. } => ex(Medium, tr("animations and visibility rules reach only one of them; rename the copies")),
         GraphicsIssue::InvertedCubes { .. } => ex(
             Medium,
-            "those cubes render inside out: seen from outside they mostly disappear (sometimes done on purpose, e.g. a sight's reticle); if not intended, make every size positive and inflate no smaller than -size/2",
+            tr("those cubes render inside out: seen from outside they mostly disappear (sometimes done on purpose, e.g. a sight's reticle); if not intended, make every size positive and inflate no smaller than -size/2"),
         ),
-        GraphicsIssue::EmptyCubes { .. } => ex(Low, "they never render; harmless, but they can be removed"),
+        GraphicsIssue::FightingFaces { .. } => ex(
+            Medium,
+            tr("they flicker: the game draws one or the other at random; move one of them a little (0.01 is enough), or give it an inflate"),
+        ),
+        GraphicsIssue::UnpaintedCubes { .. } => ex(
+            Low,
+            tr("they are not seen, unless the material ignores transparency; paint them on the texture, correct their UV, or remove them"),
+        ),
+        GraphicsIssue::DamagedImage { why, .. } => ex(
+            Medium,
+            tf("the game may show the missing texture; export the image again as PNG ({0})", &[why]),
+        ),
+        GraphicsIssue::FlipbookFrames { .. } => ex(
+            Medium,
+            tr("the frames past the end show nothing or another texture; add them to the image, or remove them from the list"),
+        ),
+        GraphicsIssue::EmptyCubes { .. } => ex(Low, tr("they never render; harmless, but they can be removed")),
         GraphicsIssue::AnimationScale { value, .. } => {
             if *value == [0.0; 3] {
-                ex(Low, "the bone vanishes while this animation plays; if that part should stay visible, this is why it does not")
+                ex(Low, tr("the bone vanishes while this animation plays; if that part should stay visible, this is why it does not"))
             } else {
-                ex(Low, "the bone becomes huge while this animation plays; if it looks wrong, this scale is the cause")
+                ex(Low, tr("the bone becomes huge while this animation plays; if it looks wrong, this scale is the cause"))
             }
         }
         GraphicsIssue::ShaderNeedsModifiedClient { .. } => ex(
             High,
-            "the normal game ignores compiled shaders: the pack changes nothing; use a Vibrant Visuals pack (atmospherics, lighting, ...) instead",
+            tr("the normal game ignores compiled shaders: the pack changes nothing; use a Vibrant Visuals pack (atmospherics, lighting, ...) instead"),
         ),
         GraphicsIssue::VibrantVisuals { .. } => ex(
             Medium,
-            "shows only on a device that supports Vibrant Visuals, with it chosen in the video settings; elsewhere the world looks as without it",
+            tr("shows only on a device that supports Vibrant Visuals, with it chosen in the video settings; elsewhere the world looks as without it"),
         ),
     }
 }
@@ -162,16 +178,16 @@ pub fn graphics(i: &GraphicsIssue) -> Explanation {
 pub fn optimize(i: &OptIssue) -> Explanation {
     use Confidence::*;
     match i {
-        OptIssue::BigIcon { .. } => ex(High, "the game shows it small; a 256×256 PNG looks the same and weighs a fraction"),
+        OptIssue::BigIcon { .. } => ex(High, tr("the game shows it small; a 256×256 PNG looks the same and weighs a fraction")),
         OptIssue::BigTexture { .. } => ex(
             Low,
-            "fine on a PC, a large share of a phone's video memory; if the detail is not needed, halve it (keeping the proportion)",
+            tr("fine on a PC, a large share of a phone's video memory; if the detail is not needed, halve it (keeping the proportion)"),
         ),
         OptIssue::MislabelledImage { .. } => {
-            ex(Low, "the content is not what the name says: it has no transparency, and tools that trust the name misread it; convert it to a real PNG")
+            ex(Low, tr("the content is not what the name says: it has no transparency, and tools that trust the name misread it; convert it to a real PNG"))
         }
         OptIssue::HeavyModel { .. } => {
-            ex(Low, "every cube is drawn every frame; on a weak phone many of these at once cost frame rate — merge or remove hidden cubes")
+            ex(Low, tr("every cube is drawn every frame; on a weak phone many of these at once cost frame rate — merge or remove hidden cubes"))
         }
     }
 }

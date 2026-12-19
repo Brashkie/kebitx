@@ -129,7 +129,7 @@ Início
 Abrir pasta...
 Abrir arquivo...
 Analisar
-Prévia do reparo
+Ver reparo
 Aplicar reparo...
 Desfazer reparo...
 Mostrar pasta
@@ -411,3 +411,57 @@ Escolha uma pasta ou um arquivo, ou abra um .mcpack, .mcaddon ou .mcworld com o 
 Permitir acesso
 Arquivo
 Filtrar a lista
+piscam: o jogo desenha uma ou outra ao acaso; mova uma delas um pouco (0.01 basta) ou dê a ela um inflate
+não são vistos, a menos que o material ignore a transparência; pinte-os na textura, corrija o UV ou remova-os
+o jogo pode mostrar a textura ausente; exporte a imagem de novo como PNG ({0})
+os quadros além do fim não mostram nada ou mostram outra textura; adicione-os à imagem ou remova-os da lista
+essas faces mostram pixels transparentes ou errados; mova os UVs para dentro da tela, ou aumente texture_width/height e a imagem
+a textura fica deformada; redimensione a imagem para a proporção {0}:{1}, ou declare o tamanho real no modelo
+essa parte nunca se move; nomeie os ossos na animação como o modelo os nomeia, ou use uma animação feita para este modelo
+o osso fica preso à raiz e não segue o corpo; adicione um osso chamado {0}, ou use um existente como pai
+animações e regras de visibilidade alcançam só um deles; renomeie as cópias
+esses cubos são desenhados do avesso: vistos de fora, quase somem (às vezes de propósito, como a retícula de uma mira); se não for, use tamanhos positivos e inflate não menor que -tamanho/2
+nunca são desenhados; inofensivos, mas podem ser removidos
+o osso some enquanto esta animação toca; se essa parte deveria aparecer, é por isso
+o osso fica enorme enquanto esta animação toca; se parecer errado, esta escala é a causa
+o jogo normal ignora shaders compilados: o pacote não muda nada; use um de Vibrant Visuals (atmospherics, lighting, ...)
+só aparece em um dispositivo compatível com Vibrant Visuals, com ele escolhido nas opções de vídeo; nos outros, o mundo fica como sem ele
+o jogo o mostra pequeno; um PNG de 256×256 fica igual e pesa uma fração
+em um PC vai bem, em um celular gasta boa parte da memória de vídeo; se o detalhe não for preciso, reduza pela metade (mantendo a proporção)
+o conteúdo não é o que o nome diz: não tem transparência, e ferramentas que confiam no nome o leem errado; converta para um PNG de verdade
+cada cubo é desenhado a cada quadro; em um celular fraco, muitos ao mesmo tempo reduzem os FPS: una ou remova cubos escondidos
+Osso: {0}
+{0}: {1} cubo(s) mostram o que está fora da imagem
+{0}: deformada, a imagem é {1} × {2} e o modelo espera {3} × {4}
+A animação {0} não move nada
+{0}: o osso {1} está preso a {2}, que não existe
+{0}: mais de um osso chamado {1}
+{0}: {1} cubo(s) do avesso
+{0}: {1} par(es) de faces disputam o mesmo lugar
+{0}: {1} de {2} cubos sem nada pintado
+{0}: a imagem está danificada
+{0}: pede {1} quadros e a imagem tem {2}
+{0}: {1} cubo(s) de tamanho 0
+{0}: o osso {1} vai para a escala {2}
+{0}: {1} shader(s) compilado(s)
+{0}: Vibrant Visuals ({1})
+{0}: {1} × {2}, {3} MB de memória de vídeo
+{0}: o ícone é {1} × {2}
+{0}: a imagem é na verdade {1}
+{0}: {1} cubos em {2} ossos
+Procurando modelos e texturas
+Verificando modelos e texturas
+A textura é escolhida ao jogar, ou por um bloco
+{0} cubos
+Modelos e texturas
+Modelos: {0}
+Texturas: {0}
+Modelo
+Textura
+Parece errado
+1 coisa que parece errada
+{0} coisas que parecem erradas
+Mostra cada modelo em 3D e cada textura, pixel a pixel.
+Arraste para girar, roda para aproximar
+Não foi possível listar os modelos e texturas
+Mostrado com a única textura do mesmo nome

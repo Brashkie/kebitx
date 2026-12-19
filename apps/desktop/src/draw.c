@@ -139,6 +139,8 @@ void icon_draw(Canvas *c, Icon icon, int x, int y, int size, uint32_t color) {
     static const signed char undo[] = {12, 4, 5, 11, 12, 18, 99, 5, 11, 20, 11, 26, 16, 26, 21, 20, 27, 11, 27, 99, 99};
     static const signed char copy[] = {11, 3, 27, 3, 27, 21, 11, 21, 11, 3, 99, 11, 10, 5, 10, 5, 29, 21, 29, 21, 21, 99, 99};
     static const signed char box[] = {4, 10, 16, 4, 28, 10, 28, 23, 16, 29, 4, 23, 4, 10, 16, 16, 28, 10, 99, 16, 16, 16, 29, 99, 99};
+    static const signed char cube[] = {16, 3, 28, 10, 28, 23, 16, 29, 4, 23, 4, 10, 16, 3, 99, 4, 10, 16, 16, 28, 10, 99, 16, 16, 16, 29, 99, 99};
+    static const signed char image[] = {4, 6, 28, 6, 28, 26, 4, 26, 4, 6, 99, 5, 23, 12, 15, 18, 21, 22, 17, 27, 22, 99, 21, 11, 22, 11, 99, 99};
     static const signed char swap[] = {5, 11, 27, 11, 99, 22, 6, 27, 11, 22, 16, 99, 27, 21, 5, 21, 99, 10, 16, 5, 21, 10, 26, 99, 99};
     static const signed char columns[] = {5, 5, 13, 5, 13, 27, 5, 27, 5, 5, 99, 19, 5, 27, 5, 27, 27, 19, 27, 19, 5, 99, 99};
     static const signed char hammer[] = {4, 11, 11, 4, 20, 4, 24, 8, 17, 15, 11, 10, 4, 11, 99, 16, 13, 28, 27, 99, 99};
@@ -162,6 +164,8 @@ void icon_draw(Canvas *c, Icon icon, int x, int y, int size, uint32_t color) {
                               : icon == ICON_CHECK   ? check
                               : icon == ICON_LIST    ? list
                               : icon == ICON_BACK    ? back
+                              : icon == ICON_CUBE    ? cube
+                              : icon == ICON_IMAGE   ? image
                                                      : NULL;
     float unit = (float)size / 32, width = fmaxf(1.1f, (float)size / 13), ox = (float)x, oy = (float)y;
     for (int i = 0; path && path[i] != 99; i++) {
@@ -194,6 +198,16 @@ void icon_draw(Canvas *c, Icon icon, int x, int y, int size, uint32_t color) {
         stroke(c, cx, cy - 6 * unit, cx, cy + unit, width, color);
         stroke(c, cx, cy + 6 * unit, cx, cy + 6.2f * unit, width * 1.2f, color);
         break;
+    case ICON_INFO:
+        ring(c, cx, cy, 12 * unit, 12 * unit, 0, turn, width, color);
+        stroke(c, cx, cy - unit, cx, cy + 6 * unit, width, color);
+        stroke(c, cx, cy - 6.2f * unit, cx, cy - 6 * unit, width * 1.2f, color);
+        break;
+    case ICON_CLOCK:
+        ring(c, cx, cy, 12 * unit, 12 * unit, 0, turn, width, color);
+        stroke(c, cx, cy - 7 * unit, cx, cy, width, color);
+        stroke(c, cx, cy, cx + 5 * unit, cy + 3 * unit, width, color);
+        break;
     case ICON_SEARCH:
         ring(c, ox + 14 * unit, oy + 13 * unit, 8 * unit, 8 * unit, 0, turn, width, color);
         stroke(c, ox + 20 * unit, oy + 19 * unit, ox + 27 * unit, oy + 27 * unit, width, color);
@@ -205,7 +219,7 @@ void icon_draw(Canvas *c, Icon icon, int x, int y, int size, uint32_t color) {
 /* ---------- fonts ---------- */
 
 typedef struct {
-    uint8_t *data;
+    const uint8_t *data;
     size_t size;
     size_t glyf, glyf_size, loca, loca_size, hmtx, hmtx_size, cmap; /* cmap: the table of characters in use */
     int cmap_format, long_loca;
@@ -338,19 +352,31 @@ static size_t pieces_of(const Font *f, unsigned glyph) {
     return dict ? local_pieces(f, dict, size) : 0;
 }
 
+static int (*more_fonts)(void);
+void font_on_missing(int (*more)(void)) { more_fonts = more; }
+
 int font_add(Face face, const char *path) {
     if (font_count[face] >= FONTS_MOST) return -1;
     FILE *file = fopen(path, "rb");
     if (!file) return -1;
-    Font f = {0};
+    uint8_t *data = NULL;
+    size_t got = 0;
     if (fseek(file, 0, SEEK_END) == 0) {
         long size = ftell(file);
         rewind(file);
         /* the largest fonts there are have tens of megabytes */
-        if (size > 12 && size < 128L << 20) f.data = malloc((size_t)size);
-        if (f.data && fread(f.data, 1, (size_t)size, file) == (size_t)size) f.size = (size_t)size;
+        if (size > 12 && size < 128L << 20) data = malloc((size_t)size);
+        if (data && fread(data, 1, (size_t)size, file) == (size_t)size) got = (size_t)size;
     }
     fclose(file);
+    if (font_add_memory(face, data, got) == 0) return 0;
+    free(data);
+    return -1;
+}
+
+int font_add_memory(Face face, const void *data, size_t size) {
+    if (!data || size <= 12 || font_count[face] >= FONTS_MOST) return -1;
+    Font f = {.data = data, .size = size};
     size_t directory = f.size && memcmp(f.data, "ttcf", 4) == 0 ? u32at(&f, 12) : 0;
     size_t head = 0, hhea = 0, maxp = 0, cmap = 0, curves = 0, curves_size = 0;
     if (f.size) {
@@ -383,10 +409,7 @@ int font_add(Face face, const char *path) {
             }
         }
     }
-    if (!f.cmap || !f.units || !f.metrics || f.ascent <= 0) {
-        free(f.data);
-        return -1;
-    }
+    if (!f.cmap || !f.units || !f.metrics || f.ascent <= 0) return -1;
     fonts[face][font_count[face]++] = f;
     return 0;
 }
@@ -821,7 +844,12 @@ static const Letter *letter(Face face, int size, uint32_t c) {
     l->key[1] = other;
     const Font *f = NULL;
     unsigned glyph = 0;
-    for (int turn = 0; turn < 2 && !glyph; turn++) {
+    for (int turn = 0; turn < 3 && !glyph; turn++) {
+        if (turn == 2) {
+            int (*more)(void) = more_fonts;
+            more_fonts = NULL;
+            if (!more || !more()) break;
+        }
         Face from = turn ? FACE_REGULAR : face;
         for (int i = 0; i < font_count[from] && !glyph; i++) {
             f = &fonts[from][i];

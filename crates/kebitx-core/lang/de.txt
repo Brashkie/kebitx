@@ -129,7 +129,7 @@ Start
 Ordner öffnen...
 Datei öffnen...
 Analysieren
-Vorschau
+Reparatur ansehen
 Anwenden...
 Rückgängig...
 Ordner zeigen
@@ -411,3 +411,57 @@ Wähle einen Ordner oder eine Datei, oder öffne eine .mcpack, .mcaddon oder .mc
 Zugriff erlauben
 Datei
 Liste filtern
+sie flackern: das Spiel zeichnet zufällig die eine oder die andere; verschiebe eine ein wenig (0.01 genügt) oder gib ihr ein inflate
+sie sind nicht zu sehen, außer das Material ignoriert Transparenz; male sie auf die Textur, korrigiere ihr UV oder entferne sie
+das Spiel zeigt vielleicht die fehlende Textur; exportiere das Bild erneut als PNG ({0})
+die Einzelbilder hinter dem Ende zeigen nichts oder eine andere Textur; füge sie dem Bild hinzu oder entferne sie aus der Liste
+diese Flächen zeigen durchsichtige oder falsche Pixel; verschiebe ihre UVs in die Fläche oder vergrößere texture_width/height und das Bild
+die Textur ist verzerrt; bringe das Bild auf das Verhältnis {0}:{1} oder gib seine echte Größe im Modell an
+dieser Teil bewegt sich nie; benenne die Knochen in der Animation wie im Modell oder nimm eine Animation für dieses Modell
+der Knochen hängt an der Wurzel und folgt dem Körper nicht; füge einen Knochen namens {0} hinzu oder nimm einen vorhandenen als Elternteil
+Animationen und Sichtbarkeitsregeln erreichen nur einen davon; benenne die Kopien um
+diese Würfel werden umgestülpt gezeichnet: von außen verschwinden sie fast (manchmal Absicht, etwa ein Fadenkreuz); wenn nicht, mache alle Größen positiv und inflate nicht kleiner als -Größe/2
+sie werden nie gezeichnet; harmlos, können aber entfernt werden
+der Knochen verschwindet während dieser Animation; wenn der Teil sichtbar bleiben soll, ist das der Grund
+der Knochen wird während dieser Animation riesig; wenn es falsch aussieht, liegt es an dieser Skalierung
+das normale Spiel ignoriert kompilierte Shader: das Paket ändert nichts; nimm eines für Vibrant Visuals (atmospherics, lighting, ...)
+nur auf Geräten mit Vibrant Visuals zu sehen, wenn es in den Grafikeinstellungen gewählt ist; sonst sieht die Welt aus wie ohne
+das Spiel zeigt es klein; ein PNG mit 256×256 sieht gleich aus und wiegt einen Bruchteil
+auf dem PC in Ordnung, auf dem Handy ein großer Teil des Grafikspeichers; wenn die Details nicht nötig sind, halbiere sie (im gleichen Verhältnis)
+der Inhalt ist nicht, was der Name sagt: ohne Transparenz, und Programme, die dem Namen trauen, lesen ihn falsch; wandle es in ein echtes PNG um
+jeder Würfel wird in jedem Bild gezeichnet; auf schwachen Handys kosten viele davon Bildrate: verbinde oder entferne verdeckte Würfel
+Knochen: {0}
+{0}: {1} Würfel zeigen, was außerhalb ihres Bildes liegt
+{0}: verzerrt, das Bild ist {1} × {2} und das Modell erwartet {3} × {4}
+Die Animation {0} bewegt nichts
+{0}: der Knochen {1} hängt an {2}, den es nicht gibt
+{0}: mehr als ein Knochen namens {1}
+{0}: {1} Würfel umgestülpt
+{0}: {1} Flächenpaar(e) streiten um denselben Platz
+{0}: {1} von {2} Würfeln sind unbemalt
+{0}: das Bild ist beschädigt
+{0}: verlangt {1} Einzelbilder, das Bild hat {2}
+{0}: {1} Würfel der Größe 0
+{0}: der Knochen {1} wird auf {2} skaliert
+{0}: {1} kompilierte Shader
+{0}: Vibrant Visuals ({1})
+{0}: {1} × {2}, {3} MB Grafikspeicher
+{0}: das Symbol ist {1} × {2}
+{0}: das Bild ist in Wirklichkeit {1}
+{0}: {1} Würfel in {2} Knochen
+Modelle und Texturen werden gesucht
+Modelle und Texturen werden geprüft
+Seine Textur wird beim Spielen oder von einem Block gewählt
+{0} Würfel
+Modelle und Texturen
+Modelle: {0}
+Texturen: {0}
+Modell
+Textur
+Sieht falsch aus
+1 Sache sieht falsch aus
+{0} Dinge sehen falsch aus
+Zeigt jedes Modell in 3D und jede Textur, Pixel für Pixel.
+Ziehen zum Drehen, Mausrad zum Zoomen
+Modelle und Texturen konnten nicht aufgelistet werden
+Gezeigt mit der einzigen gleichnamigen Textur

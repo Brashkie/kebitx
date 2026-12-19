@@ -21,10 +21,18 @@ pub enum CubeUv {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cube {
+    /// Its corner with the lowest numbers, in the file's own axes.
+    pub origin: [f64; 3],
     pub size: [f64; 3],
     pub uv: Option<CubeUv>,
     /// Grows (or, negative, shrinks) the cube on every side; 0 if absent.
     pub inflate: f64,
+    /// What it is turned around; its own middle when the file does not say.
+    pub pivot: Option<[f64; 3]>,
+    /// In degrees.
+    pub rotation: [f64; 3],
+    /// Box UV only: painted the other way round.
+    pub mirror: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +40,12 @@ pub struct Bone {
     pub name: String,
     /// The bone it hangs from, as written; `None` for a root bone.
     pub parent: Option<String>,
+    pub pivot: [f64; 3],
+    /// In degrees; the bones that hang from it turn too.
+    pub rotation: [f64; 3],
+    /// Old format: how its own cubes lie, in degrees. What hangs from it does not
+    /// turn with this: a fox's body lies down and its legs stay under it.
+    pub bind_pose: [f64; 3],
     pub cubes: Vec<Cube>,
 }
 
@@ -111,6 +125,9 @@ fn bones(v: Option<&Json>) -> Vec<Bone> {
         let Some(name) = b.get("name").and_then(Json::as_str) else {
             continue;
         };
+        // a cube that does not say takes its bone's
+        let inflate = num(b.get("inflate")).unwrap_or(0.0);
+        let mirror = b.get("mirror") == Some(&Json::Bool(true));
         let cubes = b
             .get("cubes")
             .and_then(Json::as_array)
@@ -118,9 +135,16 @@ fn bones(v: Option<&Json>) -> Vec<Bone> {
                 cs.iter()
                     .filter_map(|c| {
                         Some(Cube {
+                            origin: vec_n::<3>(c.get("origin")).unwrap_or([0.0; 3]),
                             size: vec_n::<3>(c.get("size"))?,
                             uv: uv(c.get("uv")),
-                            inflate: num(c.get("inflate")).unwrap_or(0.0),
+                            inflate: num(c.get("inflate")).unwrap_or(inflate),
+                            pivot: vec_n::<3>(c.get("pivot")),
+                            rotation: vec_n::<3>(c.get("rotation")).unwrap_or([0.0; 3]),
+                            mirror: match c.get("mirror") {
+                                Some(Json::Bool(m)) => *m,
+                                _ => mirror,
+                            },
                         })
                     })
                     .collect()
@@ -130,6 +154,9 @@ fn bones(v: Option<&Json>) -> Vec<Bone> {
         out.push(Bone {
             name: name.to_string(),
             parent,
+            pivot: vec_n::<3>(b.get("pivot")).unwrap_or([0.0; 3]),
+            rotation: vec_n::<3>(b.get("rotation")).unwrap_or([0.0; 3]),
+            bind_pose: vec_n::<3>(b.get("bind_pose_rotation")).unwrap_or([0.0; 3]),
             cubes,
         });
     }

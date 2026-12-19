@@ -156,7 +156,10 @@ static int skip_value(Reader *r, int depth) {
 }
 
 /* Appends one row; takes `text`. */
-static int add_row(Report *rep, int is_problem, int is_dead, char *text) {
+/* What a line is, besides a problem. */
+enum { LINE_NOTE, LINE_DEAD, LINE_LOOK };
+
+static int add_row(Report *rep, int is_problem, int kind, char *text) {
     Row *rows = realloc(rep->rows, (rep->row_count + 1) * sizeof(Row));
     if (!rows) {
         free(text);
@@ -164,14 +167,15 @@ static int add_row(Report *rep, int is_problem, int is_dead, char *text) {
     }
     rep->rows = rows;
     rep->rows[rep->row_count].is_problem = is_problem;
-    rep->rows[rep->row_count].is_dead = is_dead;
+    rep->rows[rep->row_count].is_dead = kind == LINE_DEAD;
+    rep->rows[rep->row_count].is_look = kind == LINE_LOOK;
     rep->rows[rep->row_count].text = text;
     rep->row_count++;
     return 0;
 }
 
 /* Appends one cause; takes `text`. */
-static int add_cause(Report *rep, int is_problem, char *text) {
+static int add_cause(Report *rep, int is_problem, int kind, char *text) {
     Row *rows = realloc(rep->causes, (rep->cause_count + 1) * sizeof(Row));
     if (!rows) {
         free(text);
@@ -179,7 +183,8 @@ static int add_cause(Report *rep, int is_problem, char *text) {
     }
     rep->causes = rows;
     rep->causes[rep->cause_count].is_problem = is_problem;
-    rep->causes[rep->cause_count].is_dead = !is_problem;
+    rep->causes[rep->cause_count].is_dead = kind == LINE_DEAD;
+    rep->causes[rep->cause_count].is_look = kind == LINE_LOOK;
     rep->causes[rep->cause_count].text = text;
     rep->cause_count++;
     return 0;
@@ -208,7 +213,7 @@ static int add_summary(Report *rep, char *line) {
 
 /* A list of strings: each one goes to `add`, or to the rows. */
 /* to_summary: 1, the summary; 2, causes; 0, the rows */
-static int read_lines(Reader *r, Report *rep, int to_summary, int is_problem, int is_dead) {
+static int read_lines(Reader *r, Report *rep, int to_summary, int is_problem, int kind) {
     skip_space(r);
     if (*r->at != '[') return -1;
     r->at++;
@@ -221,7 +226,7 @@ static int read_lines(Reader *r, Report *rep, int to_summary, int is_problem, in
         skip_space(r);
         char *line = read_string(r, 1);
         if (!line) return -1;
-        int rc = to_summary == 1 ? add_summary(rep, line) : to_summary == 2 ? add_cause(rep, is_problem, line) : add_row(rep, is_problem, is_dead, line);
+        int rc = to_summary == 1 ? add_summary(rep, line) : to_summary == 2 ? add_cause(rep, is_problem, kind, line) : add_row(rep, is_problem, kind, line);
         if (rc != 0) return -1;
         skip_space(r);
         if (*r->at == ',') {
@@ -236,13 +241,15 @@ static int read_lines(Reader *r, Report *rep, int to_summary, int is_problem, in
     }
 }
 
-/* Problems first: the engine's keys may come in any order. */
-static void problems_first(Row *rows, size_t count) {
-    size_t next = 0;
-    for (size_t i = 0; i < count; i++) {
-        if (rows[i].is_problem) {
+/* The worst first: the engine's keys may come in any order. */
+static int rank(const Row *r) { return r->is_problem ? 0 : r->is_look ? 1 : r->is_dead ? 2 : 3; }
+
+static void worst_first(Row *rows, size_t count) {
+    for (int wanted = 0, next = 0; wanted < 3; wanted++) {
+        for (size_t i = (size_t)next; i < count; i++) {
+            if (rank(&rows[i]) != wanted) continue;
             Row row = rows[i];
-            memmove(&rows[next + 1], &rows[next], (i - next) * sizeof(Row));
+            memmove(&rows[next + 1], &rows[next], (i - (size_t)next) * sizeof(Row));
             rows[next++] = row;
         }
     }
@@ -304,6 +311,9 @@ int report_parse(const char *json, Report *out) {
         } else if (strcmp(key, "world_view") == 0) {
             out->world_view = strncmp(r.at, "true", 4) == 0;
             rc = skip_value(&r, 0);
+        } else if (strcmp(key, "gallery") == 0) {
+            out->gallery = strncmp(r.at, "true", 4) == 0;
+            rc = skip_value(&r, 0);
         } else if (strcmp(key, "nothing") == 0) {
             out->nothing = strncmp(r.at, "true", 4) == 0;
             rc = skip_value(&r, 0);
@@ -320,6 +330,12 @@ int report_parse(const char *json, Report *out) {
             rc = read_lines(&r, out, 2, 1, 0);
         } else if (strcmp(key, "dead_causes") == 0) {
             rc = read_lines(&r, out, 2, 0, 1);
+        } else if (strcmp(key, "looks") == 0) {
+            rc = read_lines(&r, out, 0, 0, LINE_LOOK);
+        } else if (strcmp(key, "look_causes") == 0) {
+            rc = read_lines(&r, out, 2, 0, LINE_LOOK);
+        } else if (strcmp(key, "note_causes") == 0) {
+            rc = read_lines(&r, out, 2, 0, LINE_NOTE);
         } else if (strcmp(key, "dead") == 0) {
             rc = read_lines(&r, out, 0, 0, 1);
         } else {
@@ -336,8 +352,8 @@ int report_parse(const char *json, Report *out) {
         }
     }
     if (!have_kind) goto bad;
-    problems_first(out->rows, out->row_count);
-    problems_first(out->causes, out->cause_count);
+    worst_first(out->rows, out->row_count);
+    worst_first(out->causes, out->cause_count);
     return 0;
 bad:
     report_free(out);

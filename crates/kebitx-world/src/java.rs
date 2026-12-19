@@ -661,94 +661,162 @@ pub fn scan(
         return Err("not a Java world: no compressed level.dat".to_string());
     }
     let mut unreadable = 0;
-    let dimensions = dimension_folders(world_dir);
-    let files = |folder: &str| -> usize {
-        let count = |d: &DimensionFolder| region_files(&d.root.join(folder)).len();
-        dimensions.iter().map(count).sum()
-    };
-    let total = files("region")
-        + if entity.is_some() {
-            files("entities")
-        } else {
-            0
-        };
-    let mut done = 0;
-    for d in &dimensions {
-        for path in region_files(&d.root.join("region")) {
-            if !step(done, total) {
-                return Ok(unreadable);
-            }
-            done += 1;
-            let mut bad = 0;
-            unreadable += each_chunk(&path, &mut |_, bytes| {
-                let Ok((root, _)) = read_compound_big(bytes) else {
-                    bad += 1;
-                    return;
-                };
-                let position = |key: &str| root.get(key).and_then(Nbt::as_i64).map(|v| v as i32);
-                let (Some(x), Some(z)) = (position("xPos"), position("zPos")) else {
-                    bad += 1;
-                    return;
-                };
-                let held = list(&root, "block_entities");
-                let mut read_sections = Vec::new();
-                for section in list(&root, "sections") {
-                    let (Some(states), Some(y)) = (
-                        section.get("block_states"),
-                        section.get("Y").and_then(Nbt::as_i64),
-                    ) else {
-                        continue;
-                    };
-                    let palette: Option<Vec<String>> = list(states, "palette")
-                        .iter()
-                        .map(|entry| {
-                            let (name, props) = palette_entry(entry)?;
-                            Some(counted_state(name, props))
-                        })
-                        .collect();
-                    let read = palette.and_then(|palette| {
-                        let indices = section_indices(palette.len(), states.get("data"))?;
-                        Some((palette, indices))
-                    });
-                    match read {
-                        Some((palette, indices)) => {
-                            each(d.number, x, y as i32, z, &palette, &indices);
-                            if !held.is_empty() {
-                                read_sections.push((y as i32, palette, indices));
-                            }
-                        }
-                        None => bad += 1,
-                    }
-                }
-                for be in held {
-                    block_entity(d.number, be, state_at(&read_sections, be));
-                }
-            });
-            unreadable += bad;
+    let files = files_of(world_dir, entity.is_some());
+    for (done, file) in files.iter().filter(|f| !f.entities).enumerate() {
+        if !step(done, files.len()) {
+            return Ok(unreadable);
         }
+        unreadable += read_region(file, each, block_entity);
     }
     let Some(entity) = entity else {
         return Ok(unreadable);
     };
-    for d in &dimensions {
-        for path in region_files(&d.root.join("entities")) {
-            if !step(done, total) {
-                return Ok(unreadable);
-            }
-            done += 1;
-            let mut bad = 0;
-            unreadable += each_chunk(&path, &mut |_, bytes| match read_compound_big(bytes) {
-                Ok((root, _)) => {
-                    for e in list(&root, "Entities") {
-                        entity(d.number, e);
-                    }
-                }
-                Err(_) => bad += 1,
-            });
-            unreadable += bad;
+    let regions = files.iter().filter(|f| !f.entities).count();
+    for (done, file) in files.iter().filter(|f| f.entities).enumerate() {
+        if !step(regions + done, files.len()) {
+            return Ok(unreadable);
         }
+        unreadable += read_entities(file, entity);
     }
     Ok(unreadable)
+}
+
+/// A file of a world: chunks, or the entities of some.
+struct WorldFile {
+    dimension: i32,
+    path: PathBuf,
+    entities: bool,
+}
+
+/// Every region of a world, dimension by dimension; then, if asked, every file of entities.
+fn files_of(world_dir: &Path, with_entities: bool) -> Vec<WorldFile> {
+    let dimensions = dimension_folders(world_dir);
+    let mut out = Vec::new();
+    for entities in [false, true] {
+        if entities && !with_entities {
+            break;
+        }
+        for d in &dimensions {
+            let folder = if entities { "entities" } else { "region" };
+            for path in region_files(&d.root.join(folder)) {
+                out.push(WorldFile {
+                    dimension: d.number,
+                    path,
+                    entities,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// What [`scan_files`] does with each section: as [`SectionVisit`], with the file's own `S`.
+pub type SectionWork<'a, S> = dyn Fn(&mut S, i32, i32, i32, i32, &[String], &[u16]) + Sync + 'a;
+/// As [`HeldVisit`].
+pub type HeldWork<'a, S> = dyn Fn(&mut S, i32, &Nbt, Option<&str>) + Sync + 'a;
+/// As [`EntityVisit`].
+pub type EntityWork<'a, S> = dyn Fn(&mut S, i32, &Nbt) + Sync + 'a;
+
+/// [`scan`] with each file on any core: each has an `S` of its own, and all come back, in the
+/// order of the files. `None` if `step` stopped it.
+pub fn scan_files<S: Default + Send>(
+    world_dir: &Path,
+    step: &mut dyn FnMut(usize, usize) -> bool,
+    each: &SectionWork<S>,
+    block_entity: &HeldWork<S>,
+    entity: &EntityWork<S>,
+) -> Result<Option<Vec<S>>, String> {
+    if !is_world(world_dir) {
+        return Err("not a Java world: no compressed level.dat".to_string());
+    }
+    let files = files_of(world_dir, true);
+    let mut out = Vec::with_capacity(files.len());
+    for group in files.chunks((threads() * 2).max(1)) {
+        if !step(out.len(), files.len()) {
+            return Ok(None);
+        }
+        out.extend(par_map(group, |file| {
+            let mut own = S::default();
+            if file.entities {
+                read_entities(file, &mut |dim, e| entity(&mut own, dim, e));
+            } else {
+                let own = std::cell::RefCell::new(&mut own);
+                read_region(
+                    file,
+                    &mut |dim, x, y, z, palette, indices| {
+                        each(&mut own.borrow_mut(), dim, x, y, z, palette, indices)
+                    },
+                    &mut |dim, be, state| block_entity(&mut own.borrow_mut(), dim, be, state),
+                );
+            }
+            own
+        }));
+    }
+    Ok(Some(out))
+}
+
+/// Each section of a region's chunks, and then what its blocks hold. Returns how much of it
+/// cannot be read.
+fn read_region(file: &WorldFile, each: &mut SectionVisit, block_entity: &mut HeldVisit) -> u64 {
+    let mut bad = 0;
+    let unreadable = each_chunk(&file.path, &mut |_, bytes| {
+        let Ok((root, _)) = read_compound_big(bytes) else {
+            bad += 1;
+            return;
+        };
+        let position = |key: &str| root.get(key).and_then(Nbt::as_i64).map(|v| v as i32);
+        let (Some(x), Some(z)) = (position("xPos"), position("zPos")) else {
+            bad += 1;
+            return;
+        };
+        let held = list(&root, "block_entities");
+        let mut read_sections = Vec::new();
+        for section in list(&root, "sections") {
+            let (Some(states), Some(y)) = (
+                section.get("block_states"),
+                section.get("Y").and_then(Nbt::as_i64),
+            ) else {
+                continue;
+            };
+            let palette: Option<Vec<String>> = list(states, "palette")
+                .iter()
+                .map(|entry| {
+                    let (name, props) = palette_entry(entry)?;
+                    Some(counted_state(name, props))
+                })
+                .collect();
+            let read = palette.and_then(|palette| {
+                let indices = section_indices(palette.len(), states.get("data"))?;
+                Some((palette, indices))
+            });
+            match read {
+                Some((palette, indices)) => {
+                    each(file.dimension, x, y as i32, z, &palette, &indices);
+                    if !held.is_empty() {
+                        read_sections.push((y as i32, palette, indices));
+                    }
+                }
+                None => bad += 1,
+            }
+        }
+        for be in held {
+            block_entity(file.dimension, be, state_at(&read_sections, be));
+        }
+    });
+    unreadable + bad
+}
+
+fn read_entities(file: &WorldFile, entity: &mut EntityVisit) -> u64 {
+    let mut bad = 0;
+    let unreadable = each_chunk(&file.path, &mut |_, bytes| match read_compound_big(bytes) {
+        Ok((root, _)) => {
+            for e in list(&root, "Entities") {
+                entity(file.dimension, e);
+            }
+        }
+        Err(_) => bad += 1,
+    });
+    unreadable + bad
 }
 
 fn fold(world: &mut World, part: Part) {

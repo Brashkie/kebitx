@@ -5,7 +5,9 @@
 //! All of it reads untrusted files: sizes are checked before anything is
 //! allocated, every limit is explicit, and a damaged file is an error.
 
+mod deflate;
 pub mod inflate;
+pub use deflate::deflate;
 pub mod png;
 pub mod tga;
 pub mod zip;
@@ -86,8 +88,75 @@ const CRC_TABLE: [u32; 256] = {
     table
 };
 
+/// CRC-32C (Castagnoli), as LevelDB uses: of the pieces, one after the other. Eight bytes a step,
+/// 4x the byte-at-a-time loop.
+pub fn crc32c(parts: &[&[u8]]) -> u32 {
+    !parts.iter().fold(!0, |state, part| {
+        #[cfg(feature = "native")]
+        if let Some(state) = kebitx_native::crc32c(state, part) {
+            return state;
+        }
+        crc32c_rust(state, part)
+    })
+}
+
+/// One piece without the native kernel, from the state the ones before left.
+pub fn crc32c_rust(mut c: u32, data: &[u8]) -> u32 {
+    let t = &CRC32C;
+    let (words, rest) = data.as_chunks::<8>();
+    for word in words {
+        let v = u64::from_le_bytes(*word) ^ u64::from(c);
+        let at = |table: usize, shift: u32| t[table][(v >> shift & 255) as usize];
+        c = at(7, 0) ^ at(6, 8) ^ at(5, 16) ^ at(4, 24);
+        c ^= at(3, 32) ^ at(2, 40) ^ at(1, 48) ^ at(0, 56);
+    }
+    for &b in rest {
+        c = t[0][((c ^ u32::from(b)) & 255) as usize] ^ (c >> 8);
+    }
+    c
+}
+
+static CRC32C: [[u32; 256]; 8] = {
+    let mut table = [[0u32; 256]; 8];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            c = if c & 1 != 0 {
+                0x82f6_3b78 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+            bit += 1;
+        }
+        table[0][i] = c;
+        i += 1;
+    }
+    let mut k = 1;
+    while k < 8 {
+        let mut i = 0;
+        while i < 256 {
+            let before = table[k - 1][i];
+            table[k][i] = table[0][(before & 255) as usize] ^ (before >> 8);
+            i += 1;
+        }
+        k += 1;
+    }
+    table
+};
+
 /// Adler-32, the zlib checksum.
 pub fn adler32(data: &[u8]) -> u32 {
+    #[cfg(feature = "native")]
+    if let Some(sum) = kebitx_native::adler32(data) {
+        return sum;
+    }
+    adler32_rust(data)
+}
+
+/// The same without the native kernel, for the tests to compare.
+pub fn adler32_rust(data: &[u8]) -> u32 {
     let (mut a, mut b) = (1u32, 0u32);
     for chunk in data.chunks(5552) {
         for &x in chunk {
@@ -98,135 +167,6 @@ pub fn adler32(data: &[u8]) -> u32 {
         b %= 65521;
     }
     (b << 16) | a
-}
-
-struct BitWriter {
-    out: Vec<u8>,
-    buf: u64,
-    count: u32,
-}
-
-impl BitWriter {
-    fn put(&mut self, value: u32, n: u32) {
-        self.buf |= (value as u64) << self.count;
-        self.count += n;
-        while self.count >= 8 {
-            self.out.push(self.buf as u8);
-            self.buf >>= 8;
-            self.count -= 8;
-        }
-    }
-    /// Huffman codes are sent most significant bit first.
-    fn put_code(&mut self, code: u32, len: u32) {
-        let rev = code.reverse_bits() >> (32 - len);
-        self.put(rev, len);
-    }
-    fn finish(mut self) -> Vec<u8> {
-        if self.count > 0 {
-            self.out.push(self.buf as u8);
-        }
-        self.out
-    }
-}
-
-fn fixed_literal(w: &mut BitWriter, sym: u32) {
-    match sym {
-        0..=143 => w.put_code(0x30 + sym, 8),
-        144..=255 => w.put_code(0x190 + sym - 144, 9),
-        256..=279 => w.put_code(sym - 256, 7),
-        _ => w.put_code(0xc0 + sym - 280, 8),
-    }
-}
-
-const LEN_BASE: [u32; 29] = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
-    163, 195, 227, 258,
-];
-const LEN_EXTRA: [u32; 29] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-];
-const DIST_BASE: [u32; 30] = [
-    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
-    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-];
-const DIST_EXTRA: [u32; 30] = [
-    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
-    13,
-];
-
-/// Raw DEFLATE: one block with the fixed Huffman code, LZ77 matches found by
-/// a hash chain. Not the smallest output possible, always a valid one.
-pub fn deflate(data: &[u8]) -> Vec<u8> {
-    const WINDOW: usize = 32768;
-    const HASH: usize = 1 << 15;
-    const CHAIN: usize = 64;
-    let mut w = BitWriter {
-        out: Vec::with_capacity(data.len() / 2 + 16),
-        buf: 0,
-        count: 0,
-    };
-    w.put(1, 1); // last block
-    w.put(1, 2); // fixed Huffman
-    let hash = |i: usize| {
-        ((data[i] as usize) << 10 ^ (data[i + 1] as usize) << 5 ^ data[i + 2] as usize) & (HASH - 1)
-    };
-    let mut head = vec![usize::MAX; HASH];
-    let mut prev = vec![usize::MAX; data.len()];
-    let mut i = 0;
-    let insert = |head: &mut Vec<usize>, prev: &mut Vec<usize>, p: usize| {
-        if p + 2 < data.len() {
-            let h = hash(p);
-            prev[p] = head[h];
-            head[h] = p;
-        }
-    };
-    while i < data.len() {
-        let (mut best_len, mut best_dist) = (0, 0);
-        if i + 2 < data.len() {
-            let mut cand = head[hash(i)];
-            let mut steps = 0;
-            while cand != usize::MAX && i - cand <= WINDOW && steps < CHAIN {
-                let max = (data.len() - i).min(258);
-                let mut l = 0;
-                while l < max && data[cand + l] == data[i + l] {
-                    l += 1;
-                }
-                if l > best_len {
-                    best_len = l;
-                    best_dist = i - cand;
-                    if l == max {
-                        break;
-                    }
-                }
-                cand = prev[cand];
-                steps += 1;
-            }
-        }
-        if best_len >= 3 {
-            let li = LEN_BASE
-                .iter()
-                .rposition(|&b| b as usize <= best_len)
-                .unwrap_or(0);
-            fixed_literal(&mut w, 257 + li as u32);
-            w.put(best_len as u32 - LEN_BASE[li], LEN_EXTRA[li]);
-            let di = DIST_BASE
-                .iter()
-                .rposition(|&b| b as usize <= best_dist)
-                .unwrap_or(0);
-            w.put_code(di as u32, 5);
-            w.put(best_dist as u32 - DIST_BASE[di], DIST_EXTRA[di]);
-            for p in i..i + best_len {
-                insert(&mut head, &mut prev, p);
-            }
-            i += best_len;
-        } else {
-            fixed_literal(&mut w, data[i] as u32);
-            insert(&mut head, &mut prev, i);
-            i += 1;
-        }
-    }
-    fixed_literal(&mut w, 256);
-    w.finish()
 }
 
 /// A zlib stream of `data`.

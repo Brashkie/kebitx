@@ -129,7 +129,7 @@ Inicio
 Abrir carpeta...
 Abrir archivo...
 Analizar
-Vista previa
+Ver reparación
 Aplicar reparación...
 Deshacer reparación...
 Mostrar carpeta
@@ -411,3 +411,57 @@ Elige una carpeta o un archivo, o abre un .mcpack, .mcaddon o .mcworld con Kebit
 Permitir acceso
 Archivo
 Filtrar la lista
+parpadean: el juego dibuja una u otra al azar; mueve una un poco (basta 0.01) o dale un inflate
+no se ven, salvo que el material ignore la transparencia; píntalos en la textura, corrige su UV o quítalos
+el juego puede mostrar la textura faltante; exporta la imagen otra vez como PNG ({0})
+los fotogramas que sobran no muestran nada u otra textura; añádelos a la imagen o quítalos de la lista
+esas caras muestran píxeles transparentes o equivocados; mueve sus UV dentro del lienzo, o agranda texture_width/height y la imagen
+la textura sale deformada; cambia la imagen a una proporción {0}:{1}, o declara su tamaño real en el modelo
+esa parte nunca se mueve; llama a los huesos en la animación como los llama el modelo, o usa una animación hecha para este modelo
+el hueso cuelga de la raíz y no sigue al cuerpo; añade un hueso llamado {0}, o pon como padre uno que exista
+las animaciones y las reglas de visibilidad solo llegan a uno; cambia el nombre de las copias
+esos cubos se dibujan del revés: desde fuera casi desaparecen (a veces es a propósito, como la retícula de una mira); si no lo es, pon todos los tamaños en positivo y un inflate no menor que -tamaño/2
+nunca se dibujan; no molestan, pero se pueden quitar
+el hueso desaparece mientras dura esta animación; si esa parte debería verse, esta es la causa
+el hueso se vuelve enorme mientras dura esta animación; si se ve mal, la causa es esta escala
+el juego normal ignora los shaders compilados: el pack no cambia nada; usa uno de Vibrant Visuals (atmospherics, lighting, ...)
+solo se ve en un dispositivo compatible con Vibrant Visuals y con esa opción elegida en los ajustes de vídeo; en los demás, el mundo se ve como sin él
+el juego lo muestra pequeño; un PNG de 256×256 se ve igual y pesa una fracción
+en un PC va bien, en un móvil gasta gran parte de la memoria de vídeo; si no hace falta tanto detalle, redúcela a la mitad (con la misma proporción)
+el contenido no es lo que dice el nombre: no tiene transparencia, y los programas que se fían del nombre lo leen mal; conviértelo en un PNG de verdad
+cada cubo se dibuja en cada fotograma; en un móvil modesto, muchos a la vez bajan los FPS: une o quita los cubos ocultos
+Hueso: {0}
+{0}: {1} cubo(s) muestran lo que hay fuera de su imagen
+{0}: deformada, la imagen es de {1} × {2} y el modelo espera {3} × {4}
+La animación {0} no mueve nada
+{0}: el hueso {1} cuelga de {2}, que no existe
+{0}: más de un hueso llamado {1}
+{0}: {1} cubo(s) del revés
+{0}: {1} par(es) de caras en el mismo sitio, que parpadean
+{0}: {1} de {2} cubos sin nada pintado
+{0}: la imagen está dañada
+{0}: pide {1} fotogramas y la imagen tiene {2}
+{0}: {1} cubo(s) de tamaño 0
+{0}: el hueso {1} pasa a escala {2}
+{0}: {1} shader(s) compilado(s)
+{0}: Vibrant Visuals ({1})
+{0}: {1} × {2}, {3} MB de memoria de vídeo
+{0}: el icono es de {1} × {2}
+{0}: la imagen es en realidad {1}
+{0}: {1} cubos en {2} huesos
+Buscando modelos y texturas
+Revisando modelos y texturas
+Su textura se elige al jugar, o la pone un bloque
+{0} cubos
+Modelos y texturas
+Modelos: {0}
+Texturas: {0}
+Modelo
+Textura
+Se ve mal
+1 cosa que se ve mal
+{0} cosas que se ven mal
+Muestra cada modelo en 3D y cada textura, píxel a píxel.
+Arrastra para girarlo, rueda para acercar
+No se pudieron listar los modelos y texturas
+Se muestra con la única textura del mismo nombre

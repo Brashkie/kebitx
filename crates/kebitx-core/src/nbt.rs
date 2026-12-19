@@ -87,6 +87,57 @@ pub fn read_compound_network(bytes: &[u8]) -> Result<(Nbt, usize), &'static str>
     compound_with(bytes, false, true)
 }
 
+/// Where a compound like those `read_compound` reads ends, with nothing of it kept. For one that
+/// reads, it is the same end; for damage it may be any, or none.
+pub fn compound_end(bytes: &[u8]) -> Option<usize> {
+    fn number(b: &[u8], at: usize, size: usize) -> Option<usize> {
+        let mut n = [0u8; 4];
+        n[..size].copy_from_slice(b.get(at..at + size)?);
+        Some(u32::from_le_bytes(n) as usize)
+    }
+    fn value(b: &[u8], tag: u8, at: usize, depth: usize) -> Option<usize> {
+        let list = |size: usize| {
+            at.checked_add(4)?
+                .checked_add(number(b, at, 4)?.checked_mul(size)?)
+        };
+        let end = match tag {
+            1 => at + 1,
+            2 => at + 2,
+            3 | 5 => at + 4,
+            4 | 6 => at + 8,
+            7 => list(1)?,
+            8 => at + 2 + number(b, at, 2)?,
+            11 => list(4)?,
+            12 => list(8)?,
+            10 if depth < MAX_DEPTH => {
+                let mut at = at;
+                loop {
+                    let tag = *b.get(at)?;
+                    at += 1;
+                    if tag == 0 {
+                        break at;
+                    }
+                    at = value(b, tag, at + 2 + number(b, at, 2)?, depth + 1)?;
+                }
+            }
+            9 if depth < MAX_DEPTH => {
+                let (tag, count) = (*b.get(at)?, number(b, at + 1, 4)?);
+                let mut at = at + 5;
+                for _ in 0..if tag == 0 { 0 } else { count } {
+                    at = value(b, tag, at, depth + 1)?;
+                }
+                at
+            }
+            _ => return None,
+        };
+        (end <= b.len()).then_some(end)
+    }
+    if bytes.first() != Some(&10) {
+        return None;
+    }
+    value(bytes, 10, 3 + number(bytes, 1, 2)?, 0)
+}
+
 fn compound_in(bytes: &[u8], big: bool) -> Result<(Nbt, usize), &'static str> {
     compound_with(bytes, big, false)
 }

@@ -105,6 +105,8 @@ fn model_structure_defects() {
     assert_eq!(
         of(|i| matches!(i, GraphicsIssue::InvertedCubes { .. })),
         [&GraphicsIssue::InvertedCubes {
+            which: vec![0, 1],
+            model: fixture("world_graphics/rp/models/entity/structure.geo.json"),
             geometry: "geometry.structure".into(),
             file: "rp/models/entity/structure.geo.json".into(),
             cubes: 2,
@@ -177,6 +179,8 @@ fn stretched_only_when_proportions_differ() {
     assert_eq!(
         stretched,
         [&GraphicsIssue::Stretched {
+            model: fixture("world_graphics/rp/models/entity/all.geo.json"),
+            picture: fixture("world_graphics/rp/textures/entity/stretched.png"),
             geometry: "geometry.ok".into(),
             texture: "textures/entity/stretched".into(),
             declared: [64.0, 32.0],

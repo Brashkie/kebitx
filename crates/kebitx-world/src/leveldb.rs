@@ -9,8 +9,11 @@
 //! Mojang compresses blocks with zlib (2) or raw DEFLATE (4). Snappy (1), which it
 //! does not use, is counted as unreadable. Each block's checksum is verified.
 
+use kebitx_core::codec::crc32c;
 use kebitx_core::codec::inflate::{inflate, zlib_decompress};
+use kebitx_core::par::{par_map, threads};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 /// More than any block or file of a real world: past this it is damage or an attack.
@@ -41,38 +44,6 @@ pub struct Db {
 }
 
 // ------------------------------------------------------------------ pieces
-
-const fn crc_table() -> [u32; 256] {
-    // CRC-32C, the Castagnoli polynomial, as LevelDB uses
-    let mut table = [0u32; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut c = i as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            c = if c & 1 != 0 {
-                0x82f6_3b78 ^ (c >> 1)
-            } else {
-                c >> 1
-            };
-            bit += 1;
-        }
-        table[i] = c;
-        i += 1;
-    }
-    table
-}
-static CRC: [u32; 256] = crc_table();
-
-fn crc32c(parts: &[&[u8]]) -> u32 {
-    let mut c = !0u32;
-    for part in parts {
-        for &b in *part {
-            c = CRC[((c ^ u32::from(b)) & 255) as usize] ^ (c >> 8);
-        }
-    }
-    !c
-}
 
 /// As LevelDB stores a checksum, so that a checksum of checksums means nothing.
 pub fn masked_crc(parts: &[&[u8]]) -> u32 {
@@ -274,6 +245,38 @@ impl Db {
         visit: &mut dyn FnMut(&[u8], &[u8]),
         step: &mut dyn FnMut(usize, usize) -> bool,
     ) -> bool {
+        self.batches(&mut |live| live.iter().for_each(|(k, v)| visit(k, v)), step)
+    }
+
+    /// The same, with the work on every core: `map` is given pieces of what is alive, and
+    /// `visit` each result, in the order `for_each` would have gone through them.
+    pub fn map_live<T: Send>(
+        &mut self,
+        map: &LiveWork<T>,
+        visit: &mut dyn FnMut(T),
+        step: &mut dyn FnMut(usize, usize) -> bool,
+    ) -> bool {
+        self.batches(
+            &mut |live| {
+                // more pieces than cores: one slow piece does not hold the rest back
+                let size = live.entries.len().div_ceil(threads() * 4).max(1);
+                let pieces: Vec<&[Entry]> = live.entries.chunks(size).collect();
+                let done = par_map(&pieces, |piece| {
+                    map(&mut piece.iter().map(|e| live.entry(e)))
+                });
+                done.into_iter().for_each(&mut *visit);
+            },
+            step,
+        )
+    }
+
+    /// What is alive, some tables at a time. Their blocks are read and uncompressed on every
+    /// core; which of two versions of a key counts is decided in order, on one.
+    fn batches(
+        &mut self,
+        visit: &mut dyn FnMut(&Live),
+        step: &mut dyn FnMut(usize, usize) -> bool,
+    ) -> bool {
         let total = self.steps();
         if !step(0, total) {
             return false;
@@ -289,26 +292,129 @@ impl Db {
                 apply_batch(&batch, &mut written);
             }
         }
+        let mut live = Live::default();
         for (key, value) in written {
-            if let Some(value) = &value {
-                visit(&key, value);
+            if let Some(value) = value {
+                live.push(&key, live.blocks.len(), 0..value.len());
+                live.blocks.push(value);
             }
             seen.insert(key);
         }
-        let tables = std::mem::take(&mut self.tables);
-        for (i, path) in tables.iter().enumerate() {
-            if !step(i + 1, total) {
-                self.tables = tables;
+        if !live.entries.is_empty() {
+            visit(&live);
+        }
+        let mut done = 0;
+        for group in self.tables.chunks(threads().clamp(1, MOST_TABLES)) {
+            let mut wanted = group.len();
+            for i in 0..group.len() {
+                done += 1;
+                if !step(done, total) {
+                    wanted = i;
+                    break;
+                }
+            }
+            let group_read = &group[..wanted];
+            let files = par_map(group_read, |path| {
+                let bytes = read_file(path)?;
+                let (handles, whole) = table_handles(&bytes)?;
+                Some((bytes, handles, whole))
+            });
+            // each block on its own: a table has hundreds, of very different sizes
+            let jobs: Vec<Job> = files
+                .iter()
+                .flatten()
+                .flat_map(|(bytes, handles, _)| handles.iter().map(move |h| (bytes.as_slice(), *h)))
+                .collect();
+            let few: Vec<&[Job]> = jobs.chunks(8).collect();
+            let blocks = par_map(&few, |jobs| {
+                jobs.iter()
+                    .map(|(file, (offset, size))| read_block(file, *offset, *size))
+                    .collect::<Vec<_>>()
+            });
+            for file in &files {
+                if !matches!(file, Some((_, _, true))) {
+                    self.damage.tables += 1;
+                }
+            }
+            let mut live = Live::default();
+            for block in blocks.into_iter().flatten() {
+                let Some(block) = block else {
+                    self.damage.blocks += 1;
+                    continue;
+                };
+                let number = live.blocks.len();
+                let walked = block_entries(&block, &mut |internal, value| {
+                    // the key, then 8 bytes: the sequence, and what this entry is
+                    let Some(split) = internal.len().checked_sub(8) else {
+                        return;
+                    };
+                    let (key, tag) = internal.split_at(split);
+                    // in a table a key's newest version comes first, and newer tables came
+                    // before this one: only the first time counts
+                    if !seen.contains(key) {
+                        seen.insert(key.to_vec());
+                        if tag[0] == 1 {
+                            live.push(key, number, value);
+                        }
+                    }
+                });
+                if walked.is_none() {
+                    self.damage.blocks += 1;
+                }
+                live.blocks.push(block);
+            }
+            visit(&live);
+            if wanted < group.len() {
                 return false;
             }
-            let Some(bytes) = read_file(path) else {
-                self.damage.tables += 1;
-                continue;
-            };
-            read_table(&bytes, &mut seen, visit, &mut self.damage);
         }
-        self.tables = tables;
         true
+    }
+}
+
+/// What [`Db::map_live`] does with some keys and their values, on any core.
+pub type LiveWork<'a, T> = dyn Fn(&mut dyn Iterator<Item = (&[u8], &[u8])>) -> T + Sync + 'a;
+
+/// A table's bytes, and where a block of it is.
+type Job<'a> = (&'a [u8], (u64, u64));
+
+/// Tables read at once: each is some megabytes, and ten times that uncompressed.
+const MOST_TABLES: usize = 8;
+
+/// Where a key and its value are, in what a [`Live`] keeps.
+struct Entry {
+    block: u32,
+    key: Range<u32>,
+    value: Range<u32>,
+}
+
+/// Keys alive and their values, some tables' worth.
+#[derive(Default)]
+struct Live {
+    blocks: Vec<Vec<u8>>,
+    keys: Vec<u8>,
+    entries: Vec<Entry>,
+}
+
+impl Live {
+    fn push(&mut self, key: &[u8], block: usize, value: Range<usize>) {
+        let from = self.keys.len() as u32;
+        self.keys.extend_from_slice(key);
+        self.entries.push(Entry {
+            block: block as u32,
+            key: from..self.keys.len() as u32,
+            value: value.start as u32..value.end as u32,
+        });
+    }
+    fn entry(&self, e: &Entry) -> (&[u8], &[u8]) {
+        let range = |r: &Range<u32>| r.start as usize..r.end as usize;
+        (
+            &self.keys[range(&e.key)],
+            &self.blocks[e.block as usize][range(&e.value)],
+        )
+    }
+    fn iter(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
+        self.entries.iter().map(|e| self.entry(e))
     }
 }
 
@@ -362,8 +468,8 @@ fn read_block(file: &[u8], offset: u64, size: u64) -> Option<Vec<u8>> {
     }
 }
 
-/// Each entry of a block: `visit(key, value)`. `None` when it is damaged.
-fn block_entries(block: &[u8], visit: &mut dyn FnMut(&[u8], &[u8])) -> Option<()> {
+/// Each entry of a block: its key, and where its value is. `None` when it is damaged.
+fn block_entries(block: &[u8], visit: &mut dyn FnMut(&[u8], Range<usize>)) -> Option<()> {
     let count_at = block.len().checked_sub(4)?;
     let restarts = u32::from_le_bytes(block[count_at..].try_into().ok()?) as usize;
     let end = count_at.checked_sub(restarts.checked_mul(4)?)?;
@@ -383,56 +489,25 @@ fn block_entries(block: &[u8], visit: &mut dyn FnMut(&[u8], &[u8])) -> Option<()
         }
         key.truncate(shared);
         key.extend_from_slice(&block[at..own_end]);
-        visit(&key, &block[own_end..value_end]);
+        visit(&key, own_end..value_end);
         at = value_end;
     }
     Some(())
 }
 
-fn read_table(
-    file: &[u8],
-    seen: &mut HashSet<Vec<u8>>,
-    visit: &mut dyn FnMut(&[u8], &[u8]),
-    damage: &mut Damage,
-) {
-    let Some(index) = table_index(file) else {
-        damage.tables += 1;
-        return;
-    };
+/// Where each block of a table is, and whether its index could be read whole.
+#[allow(clippy::type_complexity)]
+fn table_handles(file: &[u8]) -> Option<(Vec<(u64, u64)>, bool)> {
+    let index = table_index(file)?;
     let mut handles: Vec<(u64, u64)> = Vec::new();
     let read = block_entries(&index, &mut |_, value| {
+        let value = &index[value];
         let mut at = 0;
         if let (Some(offset), Some(size)) = (varint(value, &mut at), varint(value, &mut at)) {
             handles.push((offset, size));
         }
     });
-    if read.is_none() {
-        damage.tables += 1;
-    }
-    for (offset, size) in handles {
-        let Some(block) = read_block(file, offset, size) else {
-            damage.blocks += 1;
-            continue;
-        };
-        let walked = block_entries(&block, &mut |internal, value| {
-            // the key, then 8 bytes: the sequence, and what this entry is
-            let Some(split) = internal.len().checked_sub(8) else {
-                return;
-            };
-            let (key, tag) = internal.split_at(split);
-            // in a table a key's newest version comes first, and newer tables came
-            // before this one: only the first time counts
-            if !seen.contains(key) {
-                seen.insert(key.to_vec());
-                if tag[0] == 1 {
-                    visit(key, value);
-                }
-            }
-        });
-        if walked.is_none() {
-            damage.blocks += 1;
-        }
-    }
+    Some((handles, read.is_some()))
 }
 
 fn table_index(file: &[u8]) -> Option<Vec<u8>> {
@@ -711,8 +786,14 @@ pub(crate) mod tests {
                 changed[at] = next() as u8;
             }
             for file in [&noise, &changed] {
-                let mut seen = HashSet::new();
-                read_table(file, &mut seen, &mut |_, _| {}, &mut Damage::default());
+                if let Some((handles, _)) = table_handles(file) {
+                    for (offset, size) in handles {
+                        let Some(block) = read_block(file, offset, size) else {
+                            continue;
+                        };
+                        let _ = block_entries(&block, &mut |_, _| {});
+                    }
+                }
                 let _ = log_records(file);
                 let mut written = BTreeMap::new();
                 let _ = apply_batch(file, &mut written);

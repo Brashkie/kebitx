@@ -21,9 +21,11 @@ use crate::whole::{Go, Stage};
 use kebitx_core::codec::{crc32, deflate, zlib_compress};
 use kebitx_core::nbt::{write_compound_big, Nbt};
 use kebitx_core::par::par_map;
-use kebitx_world::bedrock::{scan, Layer};
+use kebitx_world::bedrock::{scan_parts, Layer};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
 
 const SECTION_BLOCKS: usize = 4096;
 const SECTOR: usize = 4096;
@@ -72,22 +74,52 @@ pub fn to_java(
         return (air(), Quality::Air, Vec::new());
     }
     let id = text.split('|').next().unwrap_or(text);
-    let pair = match table.for_bedrock(id) {
-        Some(pair) if pair.verdict != Verdict::Doubtful => pair,
-        _ => return (air(), Quality::NoPair, Vec::new()),
-    };
-    let mut quality = if pair.verdict == Verdict::Proven {
-        Quality::Proven
-    } else {
-        Quality::Likely
+    let pair = table.for_bedrock(id);
+    let (block, mut quality, mut props) = match pair {
+        Some(pair) if pair.verdict == Verdict::Proven => {
+            (pair.java.clone(), Quality::Proven, BTreeMap::new())
+        }
+        Some(pair) if pair.verdict == Verdict::Likely => {
+            (pair.java.clone(), Quality::Likely, BTreeMap::new())
+        }
+        other => {
+            let found = match other {
+                Some(doubtful) => same_signal(states, &doubtful.java, &state),
+                None => one_of_two(table, states, &state.block),
+            };
+            match found {
+                Some((block, prop, value)) => {
+                    (block, Quality::Likely, BTreeMap::from([(prop, value)]))
+                }
+                None => return (air(), Quality::NoPair, Vec::new()),
+            }
+        }
     };
     if let Some(java) = states.exact_java(&state) {
         return (java.clone(), quality, Vec::new());
     }
-    let mut props = BTreeMap::new();
+    let settled = !props.is_empty();
+    // a block Java has in one form only
+    let plain = states.java.get(&block).is_some_and(BTreeMap::is_empty);
     let mut dropped = Vec::new();
     for (s, v) in &state.props {
-        match states.translate(&pair.java, s, v) {
+        // a switch that is off, on a block that in Java has none: nothing of it is lost
+        if plain && v == "0" && s.ends_with("_bit") {
+            continue;
+        }
+        // a double slab is in both halves: which one it says means nothing
+        if props.get("type").is_some_and(|t| t == "double")
+            && matches!(s.as_str(), "minecraft:vertical_half" | "top_slot_bit")
+        {
+            continue;
+        }
+        // what the identifier said already, or the signal
+        if settled && props.values().any(|there| there == v) {
+            continue;
+        }
+        match states.translate(&block, s, v) {
+            // the identifier decides over a state
+            Some((p, ..)) if settled && props.contains_key(&p) => {}
             Some((p, value, kind)) => {
                 props.insert(p, value);
                 if kind != Kind::Game {
@@ -100,11 +132,62 @@ pub fn to_java(
     if !dropped.is_empty() {
         quality = Quality::Partial;
     }
-    let java = BlockState {
-        block: pair.java.clone(),
-        props,
+    (BlockState { block, props }, quality, dropped)
+}
+
+/// Bedrock has two blocks where Java has one with a property, and says which in their names:
+/// `lit_redstone_lamp`, `unpowered_repeater`, `oak_double_slab`. The Java block, its property and
+/// the value, if Java's block does have them.
+fn one_of_two(
+    table: &BlockTable,
+    states: &StateTable,
+    bedrock: &str,
+) -> Option<(String, String, String)> {
+    let before = [
+        ("unlit_", "lit", "false"),
+        ("lit_", "lit", "true"),
+        ("unpowered_", "powered", "false"),
+        ("powered_", "powered", "true"),
+    ];
+    let (base, prop, value) = before
+        .into_iter()
+        .find_map(|(prefix, prop, value)| {
+            Some((bedrock.strip_prefix(prefix)?.to_string(), prop, value))
+        })
+        .or_else(|| {
+            let slab = bedrock.strip_suffix("_double_slab")?;
+            Some((format!("{slab}_slab"), "type", "double"))
+        })?;
+    let java = match table.for_bedrock(&format!("minecraft:{base}")) {
+        Some(pair) if pair.verdict != Verdict::Doubtful => pair.java.clone(),
+        Some(_) => return None,
+        None => base,
     };
-    (java, quality, dropped)
+    let values = states.java.get(&java)?.get(prop)?;
+    values
+        .contains(value)
+        .then(|| (java, prop.to_string(), value.to_string()))
+}
+
+/// The same identifier with another name and another picture may be two blocks. It is one if both
+/// carry a signal: one state on Bedrock's side, with a number, and one property on Java's with
+/// the sixteen a signal has.
+fn same_signal(
+    states: &StateTable,
+    java: &str,
+    bedrock: &BlockState,
+) -> Option<(String, String, String)> {
+    let (_, value) = bedrock
+        .props
+        .iter()
+        .next()
+        .filter(|_| bedrock.block == java && bedrock.props.len() == 1)?;
+    let mut signals = states.java.get(java)?.iter().filter(|(_, values)| {
+        values.len() == 16 && (0..16).all(|n| values.contains(&n.to_string()))
+    });
+    let (prop, values) = signals.next()?;
+    (signals.next().is_none() && values.contains(value))
+        .then(|| (java.to_string(), prop.clone(), value.clone()))
 }
 
 /// The same block with water inside it: `waterlogged=true` if Java's block is known to have it.
@@ -173,36 +256,97 @@ impl Section {
     /// `blocks` in Java's order: `y * 256 + z * 16 + x`. Holds at most 4096 different.
     pub fn pack(blocks: &[u32]) -> Section {
         let mut palette: Vec<u32> = Vec::new();
-        let mut numbers: HashMap<u32, u64> = HashMap::new();
-        let mut indices = Vec::with_capacity(blocks.len());
-        for block in blocks {
-            let index = *numbers.entry(*block).or_insert_with(|| {
-                palette.push(*block);
-                (palette.len() - 1) as u64
-            });
-            indices.push(index);
+        let mut numbers: HashMap<u32, u16> = HashMap::new();
+        let indices: Vec<u16> = blocks
+            .iter()
+            .map(|block| {
+                *numbers.entry(*block).or_insert_with(|| {
+                    palette.push(*block);
+                    (palette.len() - 1) as u16
+                })
+            })
+            .collect();
+        Section {
+            data: Self::packed(palette.len(), &indices),
+            palette,
         }
-        if palette.len() <= 1 {
+    }
+
+    /// The places in a list of `count` things, which are still to be said.
+    fn from_indices(count: usize, indices: &[u16]) -> Section {
+        Section {
+            palette: (0..count as u32).collect(),
+            data: Self::packed(count, indices),
+        }
+    }
+
+    fn packed(count: usize, indices: &[u16]) -> Vec<i64> {
+        if count <= 1 {
+            return Vec::new();
+        }
+        let bits = bits_for(count);
+        indices
+            .chunks(64 / bits)
+            .map(|chunk| {
+                let word = chunk
+                    .iter()
+                    .rev()
+                    .fold(0u64, |word, index| (word << bits) | u64::from(*index));
+                word as i64
+            })
+            .collect()
+    }
+
+    /// The same blocks with what each thing of the list is. Two may be the same one now: then the
+    /// list is made again, still in the order its things first come.
+    fn renumbered(self, numbers: &[u32]) -> Section {
+        let mut palette: Vec<u32> = Vec::with_capacity(numbers.len());
+        let places: Vec<u16> = numbers
+            .iter()
+            .map(|number| {
+                let there = palette.iter().position(|n| n == number);
+                there.unwrap_or_else(|| {
+                    palette.push(*number);
+                    palette.len() - 1
+                }) as u16
+            })
+            .collect();
+        if palette.len() == numbers.len() {
             return Section {
                 palette,
-                data: Vec::new(),
+                data: self.data,
             };
         }
-        let bits = bits_for(palette.len());
-        let per_long = 64 / bits;
-        let mut data = vec![0u64; blocks.len().div_ceil(per_long)];
-        for (i, index) in indices.iter().enumerate() {
-            data[i / per_long] |= index << ((i % per_long) * bits);
-        }
+        let indices: Vec<u16> = self.each(|place| places[place]);
         Section {
+            data: Self::packed(palette.len(), &indices),
             palette,
-            data: data.into_iter().map(|w| w as i64).collect(),
         }
+    }
+
+    /// Something for every block in Java's order, from its place in the list.
+    fn each<T: Copy>(&self, what: impl Fn(usize) -> T) -> Vec<T> {
+        if self.data.is_empty() {
+            return vec![what(0); SECTION_BLOCKS];
+        }
+        let bits = bits_for(self.palette.len());
+        let mask = (1u64 << bits) - 1;
+        let mut out = Vec::with_capacity(SECTION_BLOCKS + 64);
+        for word in &self.data {
+            let mut word = *word as u64;
+            for _ in 0..64 / bits {
+                // past the last block the word has nothing, which is the list's first
+                out.push(what((word & mask) as usize));
+                word >>= bits;
+            }
+        }
+        out.truncate(SECTION_BLOCKS);
+        out
     }
 
     /// Every number, in Java's order.
     fn unpacked(&self) -> Vec<u32> {
-        (0..SECTION_BLOCKS).map(|i| self.at(i)).collect()
+        self.each(|place| self.palette[place])
     }
 
     /// The number at a place in Java's order.
@@ -811,6 +955,121 @@ pub struct Tables<'a> {
     pub entities: &'a EntityTable,
 }
 
+/// What was read back of a world written, from one file of it.
+#[derive(Default)]
+struct Tally {
+    seen: u64,
+    verified: u64,
+    wrong: u64,
+    held: u64,
+    beings: u64,
+}
+
+/// Every Java state of a conversion, each with its number: a world's list is short.
+#[derive(Default)]
+struct JavaWords {
+    entries: Vec<(Nbt, String)>,
+    numbers: HashMap<String, u32>,
+}
+
+impl JavaWords {
+    fn number(&mut self, state: &BlockState) -> u32 {
+        let (entry, text) = java_palette_entry(state);
+        if let Some(number) = self.numbers.get(&text) {
+            return *number;
+        }
+        let number = self.entries.len() as u32;
+        self.numbers.insert(text.clone(), number);
+        self.entries.push((entry, text));
+        number
+    }
+    fn text(&self, number: u32) -> &str {
+        &self.entries[number as usize].1
+    }
+}
+
+/// A Bedrock block and its states, as they go to Java: dry, and with water in it if it can.
+struct Known {
+    /// Its place in the conversion's tally.
+    index: usize,
+    text: Arc<str>,
+    number: u32,
+    quality: Quality,
+    dropped: Vec<String>,
+    state: BlockState,
+    wet: Option<(u32, Quality)>,
+}
+
+/// A kind of block of a part: an entry of its palette, and of the palette of what is inside.
+#[derive(Clone, Copy)]
+struct PartKind {
+    block: u16,
+    inside: Option<u16>,
+}
+
+/// A part read on any core, in Java's order, with nothing decided about its blocks yet.
+struct Cooked {
+    /// Each block and its states, as the part's palette has them.
+    texts: Vec<Arc<str>>,
+    inside: Vec<Option<String>>,
+    kinds: Vec<PartKind>,
+    counts: Vec<u32>,
+    /// The blocks, by their place in `kinds`.
+    section: Section,
+}
+
+impl Cooked {
+    fn from_layer(layer: &Layer) -> Option<Cooked> {
+        let indices = layer.indices().filter(|i| !i.is_empty())?;
+        let texts: Vec<Arc<str>> = (0..layer.palette_len())
+            .map(|p| layer.state_text(p))
+            .collect::<Option<_>>()?;
+        // what is inside each block, if this part says
+        let within = layer.inside().and_then(|inner| {
+            let indices = inner.indices().filter(|i| !i.is_empty())?;
+            let names: Vec<Option<String>> = (0..inner.palette_len())
+                .map(|p| inner.name(p).map(str::to_string))
+                .collect();
+            Some((indices, names))
+        });
+        let (inside_at, inside) = match within {
+            Some((at, names)) => (Some(at), names),
+            None => (None, Vec::new()),
+        };
+        // a number for each pair that is there, by the order Java's list would have
+        const NONE: u16 = u16::MAX;
+        let wide = inside.len() + 1;
+        let mut number_of = vec![NONE; texts.len() * wide];
+        let (mut kinds, mut counts) = (Vec::new(), Vec::new());
+        let mut blocks = vec![0u16; SECTION_BLOCKS];
+        for (i, block) in blocks.iter_mut().enumerate() {
+            // the same turn undoes itself
+            let from = java_index(i);
+            let there = *indices.get(from)?;
+            let within = inside_at.as_ref().and_then(|at| at.get(from).copied());
+            let slot = usize::from(there) * wide + within.map_or(0, |w| usize::from(w) + 1);
+            let number = number_of.get_mut(slot)?;
+            if *number == NONE {
+                *number = kinds.len() as u16;
+                kinds.push(PartKind {
+                    block: there,
+                    inside: within,
+                });
+                counts.push(0);
+            }
+            *block = *number;
+            counts[usize::from(*number)] += 1;
+        }
+        Some(Cooked {
+            texts,
+            inside,
+            section: Section::from_indices(kinds.len(), &blocks),
+            kinds,
+            counts,
+        })
+    }
+}
+
 /// Bedrock world to a new Java world. Nothing is changed in `source`.
 pub fn convert(
     source: &Path,
@@ -826,35 +1085,45 @@ pub fn convert(
     let mut out = Converted::default();
 
     // ---- every part, in Java's words; a world's list of states is short
-    let mut entries: Vec<(Nbt, String)> = Vec::new();
-    let mut numbers: HashMap<String, u32> = HashMap::new();
-    let mut translated: HashMap<String, (u32, Quality, Vec<String>, BlockState)> = HashMap::new();
-    let mut wet_numbers: HashMap<u32, Option<(u32, Quality)>> = HashMap::new();
+    let mut words = JavaWords::default();
+    let mut known: HashMap<Arc<str>, Rc<Known>> = HashMap::new();
+    // and by where the text is: each thread has its own, and gives the same one every time. It is
+    // kept, so that no other can come to be in its place
+    let mut there: HashMap<*const u8, (Arc<str>, Rc<Known>)> = HashMap::new();
+    // how many blocks of each, dry and with water: what that means is worked out once, at the end
+    let mut tally: Vec<[u64; 2]> = Vec::new();
     let mut by_dimension: BTreeMap<i32, BTreeMap<(i32, i32), RegionChunks>> = BTreeMap::new();
     // what blocks hold and entities are few: kept until every block is known
     let mut block_entities: Vec<(i32, Nbt)> = Vec::new();
     let mut actors: Vec<(i32, Nbt)> = Vec::new();
-    let whole = scan(
+    let empty = format!("{AIR}|");
+    let whole = scan_parts(
         source,
         &mut |done, total| go(Stage::Reading, done, total),
-        &mut |dim, x, y, z, layer: &Layer| {
-            if dimension_of(dim).is_none() {
+        &|dim, x, y, z, layer: &Layer| {
+            let part = dimension_of(dim).map(|_| Cooked::from_layer(layer));
+            (dim, x, y, z, part)
+        },
+        &mut |(dim, x, y, z, part): (i32, i32, i8, i32, Option<Option<Cooked>>)| {
+            let Some(part) = part else {
                 out.other_dimensions += 1;
                 return;
-            }
-            let Some(indices) = layer.indices() else {
+            };
+            let Some(part) = part else {
                 return;
             };
-            if indices.is_empty() {
-                return;
-            }
-            let mut palette = Vec::with_capacity(layer.palette_len());
-            for p in 0..layer.palette_len() {
-                let Some(text) = layer.state_text(p) else {
-                    return;
-                };
-                let known = translated.entry(text.clone()).or_insert_with(|| {
-                    let (mut state, mut quality, dropped) = to_java(table, states, &text);
+            let palette: Vec<Rc<Known>> = part
+                .texts
+                .iter()
+                .map(|text| {
+                    if let Some((_, known)) = there.get(&text.as_ptr()) {
+                        return known.clone();
+                    }
+                    if let Some(known) = known.get(text) {
+                        there.insert(text.as_ptr(), (text.clone(), known.clone()));
+                        return known.clone();
+                    }
+                    let (mut state, mut quality, dropped) = to_java(table, states, text);
                     // what rests on less is left out, if only what is proven was asked for
                     if options.only_proven && quality == Quality::Likely {
                         state = BlockState {
@@ -863,82 +1132,44 @@ pub fn convert(
                         };
                         quality = Quality::NoPair;
                     }
-                    let (entry, java_text) = java_palette_entry(&state);
-                    let number = *numbers.entry(java_text.clone()).or_insert_with(|| {
-                        entries.push((entry, java_text));
-                        (entries.len() - 1) as u32
+                    let wet = with_water(states, &state, quality, water_proven)
+                        .map(|(wet, quality)| (words.number(&wet), quality));
+                    tally.push([0; 2]);
+                    let new = Rc::new(Known {
+                        index: tally.len() - 1,
+                        text: text.clone(),
+                        number: words.number(&state),
+                        quality,
+                        dropped,
+                        state,
+                        wet,
                     });
-                    (number, quality, dropped, state)
+                    known.insert(text.clone(), new.clone());
+                    there.insert(text.as_ptr(), (text.clone(), new.clone()));
+                    new
+                })
+                .collect();
+            // each kind of block of the part is decided once, and counts for all there are
+            let mut here = Vec::with_capacity(part.kinds.len());
+            for (kind, count) in part.kinds.iter().zip(&part.counts) {
+                let block = &palette[usize::from(kind.block)];
+                let count = u64::from(*count);
+                let held = kind
+                    .inside
+                    .and_then(|i| part.inside.get(usize::from(i))?.as_deref());
+                let wet = matches!(held, Some("minecraft:water" | "minecraft:flowing_water"));
+                if let (false, Some(other)) = (wet, held.filter(|h| *h != "minecraft:air")) {
+                    *out.inside_lost.entry(other.to_string()).or_default() += count;
+                }
+                tally[block.index][usize::from(wet)] += count;
+                here.push(match block.wet {
+                    Some((n, q)) if wet && (!options.only_proven || q == Quality::Proven) => n,
+                    _ => block.number,
                 });
-                palette.push((known.0, known.1, known.2.clone(), text, known.3.clone()));
             }
-            // what is inside each block, if this part says
-            let inside: Option<(Vec<u16>, Vec<Option<String>>)> =
-                layer.inside().and_then(|inner| {
-                    let indices = inner.indices().filter(|i| !i.is_empty())?;
-                    let names = (0..inner.palette_len())
-                        .map(|p| inner.name(p).map(str::to_string))
-                        .collect();
-                    Some((indices, names))
-                });
-            let mut blocks = vec![0u32; SECTION_BLOCKS];
-            for (i, index) in indices.iter().enumerate() {
-                let (dry_number, dry_quality, dropped, text, state) = &palette[usize::from(*index)];
-                let (mut number, mut quality) = (*dry_number, *dry_quality);
-                let held = inside
-                    .as_ref()
-                    .and_then(|(at, names)| names.get(usize::from(*at.get(i)?))?.as_deref());
-                match held {
-                    None | Some("minecraft:air") => {}
-                    Some("minecraft:water" | "minecraft:flowing_water") => {
-                        let wet = wet_numbers.entry(number).or_insert_with(|| {
-                            let (wet, q) = with_water(states, state, quality, water_proven)?;
-                            let (entry, java_text) = java_palette_entry(&wet);
-                            let n = *numbers.entry(java_text.clone()).or_insert_with(|| {
-                                entries.push((entry, java_text));
-                                (entries.len() - 1) as u32
-                            });
-                            Some((n, q))
-                        });
-                        match wet {
-                            Some((_, q)) if options.only_proven && *q != Quality::Proven => {
-                                out.water_left_unproven += 1;
-                            }
-                            Some((n, q)) => {
-                                number = *n;
-                                quality = *q;
-                                out.waterlogged += 1;
-                            }
-                            None => {
-                                *out.water_not_held.entry(state.block.clone()).or_default() += 1;
-                            }
-                        }
-                    }
-                    Some(other) => {
-                        *out.inside_lost.entry(other.to_string()).or_default() += 1;
-                    }
-                }
-                blocks[java_index(i)] = number;
-                match quality {
-                    Quality::Proven => out.proven += 1,
-                    Quality::Likely => out.likely += 1,
-                    Quality::Partial => out.partial += 1,
-                    Quality::NoPair => {
-                        out.no_pair += 1;
-                        let id = text.split('|').next().unwrap_or(text);
-                        *out.missing.entry(id.to_string()).or_default() += 1;
-                    }
-                    Quality::Air => out.air += 1,
-                }
-                for state in dropped {
-                    *out.dropped.entry(state.clone()).or_default() += 1;
-                }
-            }
-            let section = Section::pack(&blocks);
+            let section = part.section.renumbered(&here);
             // nothing but air is what a chunk has anyway
-            if section.palette.len() == 1
-                && entries[section.palette[0] as usize].1 == format!("{AIR}|")
-            {
+            if section.palette.len() == 1 && words.text(section.palette[0]) == empty {
                 return;
             }
             out.sections += 1;
@@ -958,6 +1189,43 @@ pub fn convert(
     if !whole {
         return Err(ConvertError::Cancelled);
     }
+    for block in known.values() {
+        let [dry, wet] = tally[block.index];
+        let mut add = |quality: Quality, count: u64| {
+            match quality {
+                Quality::Proven => out.proven += count,
+                Quality::Likely => out.likely += count,
+                Quality::Partial => out.partial += count,
+                Quality::NoPair => out.no_pair += count,
+                Quality::Air => out.air += count,
+            }
+            if quality == Quality::NoPair && count > 0 {
+                let id = block.text.split('|').next().unwrap_or(&block.text);
+                *out.missing.entry(id.to_string()).or_default() += count;
+            }
+        };
+        add(block.quality, dry);
+        if wet > 0 {
+            match block.wet {
+                Some((_, q)) if options.only_proven && q != Quality::Proven => {
+                    out.water_left_unproven += wet;
+                    add(block.quality, wet);
+                }
+                Some((_, q)) => {
+                    out.waterlogged += wet;
+                    add(q, wet);
+                }
+                None => {
+                    let name = block.state.block.clone();
+                    *out.water_not_held.entry(name).or_default() += wet;
+                    add(block.quality, wet);
+                }
+            }
+        }
+        for state in block.dropped.iter().filter(|_| dry + wet > 0) {
+            *out.dropped.entry(state.clone()).or_default() += dry + wet;
+        }
+    }
 
     // ---- what the blocks hold, on the Java block written in their place
     let mut held_by: BTreeMap<i32, HeldByRegion> = BTreeMap::new();
@@ -976,7 +1244,7 @@ pub fn convert(
         let (Some(x), Some(y), Some(z)) = (at("x"), at("y"), at("z")) else {
             continue;
         };
-        let java_state = java_state_at(&by_dimension, &entries, dim, x, y, z);
+        let java_state = java_state_at(&by_dimension, &words.entries, dim, x, y, z);
         let java_block = java_state
             .as_ref()
             .map_or_else(|| "air".to_string(), |s| s.block.clone());
@@ -1055,11 +1323,7 @@ pub fn convert(
         };
         let mut blocks = section.unpacked();
         for (i, state) in changes {
-            let (entry, java_text) = java_palette_entry(&state);
-            blocks[i] = *numbers.entry(java_text.clone()).or_insert_with(|| {
-                entries.push((entry, java_text));
-                (entries.len() - 1) as u32
-            });
+            blocks[i] = words.number(&state);
         }
         *section = Section::pack(&blocks);
     }
@@ -1167,7 +1431,8 @@ pub fn convert(
             let held = held_here
                 .and_then(|h| h.get(&(*rx, *rz)))
                 .unwrap_or(&no_held);
-            let (bytes, outside) = region_bytes(chunks, height, info.data_version, &entries, held);
+            let (bytes, outside) =
+                region_bytes(chunks, height, info.data_version, &words.entries, held);
             let path = dir.join(format!("r.{rx}.{rz}.mca"));
             std::fs::write(&path, &bytes).map_err(|e| ConvertError::write(&path, &e))?;
             let mut size = bytes.len() as u64;
@@ -1187,8 +1452,14 @@ pub fn convert(
     }
 
     // ---- read back with the reader, and compare block by block
-    let mut seen = 0u64;
-    let mut compare = |dim: i32, x: i32, y: i32, z: i32, palette: &[String], indices: &[u16]| {
+    // in numbers: two texts are the same one when their numbers are
+    let compare = |tally: &mut Tally,
+                   dim: i32,
+                   x: i32,
+                   y: i32,
+                   z: i32,
+                   palette: &[String],
+                   indices: &[u16]| {
         let expected = by_dimension
             .get(&dim)
             .and_then(|r| r.get(&(x >> 5, z >> 5)))
@@ -1196,44 +1467,43 @@ pub fn convert(
             .and_then(|s| s.iter().find(|(sy, _)| i32::from(*sy) == y));
         let Some((_, section)) = expected else {
             // the empty parts every chunk has
-            let empty = palette.len() == 1 && palette[0] == format!("{AIR}|");
-            if !empty {
-                out.wrong += indices.len() as u64;
+            if !(palette.len() == 1 && palette[0] == empty) {
+                tally.wrong += indices.len() as u64;
             }
             return;
         };
-        seen += 1;
-        for (i, index) in indices.iter().enumerate() {
-            let should = &entries[section.at(i) as usize].1;
-            if palette.get(usize::from(*index)) == Some(should) {
-                out.verified += 1;
-            } else {
-                out.wrong += 1;
-            }
-        }
+        tally.seen += 1;
+        let read: Vec<Option<u32>> = palette
+            .iter()
+            .map(|text| words.numbers.get(text).copied())
+            .collect();
+        let right = section
+            .unpacked()
+            .iter()
+            .zip(indices)
+            .filter(|(should, index)| read.get(usize::from(**index)) == Some(&Some(**should)))
+            .count() as u64;
+        tally.verified += right;
+        tally.wrong += indices.len() as u64 - right;
     };
-    let mut stopped = false;
-    kebitx_world::java::scan(
+    let tallies = kebitx_world::java::scan_files(
         to,
-        &mut |done, total| {
-            stopped = !go(Stage::Checking, done, total);
-            !stopped
-        },
-        &mut compare,
-        &mut |_, _, _| {},
-        None,
+        &mut |done, total| go(Stage::Checking, done, total),
+        &compare,
+        &|tally: &mut Tally, _, _, _| tally.held += 1,
+        &|tally: &mut Tally, _, _| tally.beings += 1,
     )
-    .map_err(ConvertError::ReadBack)?;
-    if stopped {
-        return Err(ConvertError::Cancelled);
+    .map_err(ConvertError::ReadBack)?
+    .ok_or(ConvertError::Cancelled)?;
+    let mut seen = 0;
+    for tally in tallies {
+        seen += tally.seen;
+        out.verified += tally.verified;
+        out.wrong += tally.wrong;
+        out.held_read_back += tally.held;
+        out.beings_read_back += tally.beings;
     }
     out.missing_sections = out.sections.saturating_sub(seen);
-    // what blocks hold, read back by the reader everyone uses
-    let back = kebitx_world::inspect(to, &mut |done, total| go(Stage::Checking, done, total))
-        .map_err(ConvertError::ReadBack)?
-        .ok_or(ConvertError::Cancelled)?;
-    out.held_read_back = back.block_entities.values().sum();
-    out.beings_read_back = back.entities.values().sum();
     Ok(out)
 }
 
@@ -1321,6 +1591,60 @@ pub(crate) mod tests {
             seed: 1,
             spawn: [0, 64, 0],
         }
+    }
+
+    #[test]
+    fn two_blocks_that_are_one_with_a_property_in_java() {
+        let table = table_with(&[("redstone_lamp", "redstone_lamp"), ("oak_slab", "oak_slab")]);
+        let set = |values: &[&str]| values.iter().map(|v| v.to_string()).collect();
+        let props = |list: Vec<(&str, std::collections::BTreeSet<String>)>| {
+            list.into_iter().map(|(p, v)| (p.to_string(), v)).collect()
+        };
+        let sixteen: std::collections::BTreeSet<String> =
+            (0..16).map(|n: i32| n.to_string()).collect();
+        let java: JavaProps = BTreeMap::from([
+            (
+                "redstone_lamp",
+                props(vec![("lit", set(&["true", "false"]))]),
+            ),
+            (
+                "oak_slab",
+                props(vec![("type", set(&["top", "bottom", "double"]))]),
+            ),
+            (
+                "repeater",
+                props(vec![("powered", set(&["true", "false"]))]),
+            ),
+            ("netherrack", props(vec![])),
+            ("redstone_wire", props(vec![("power", sixteen)])),
+        ])
+        .into_iter()
+        .map(|(id, p)| (id.to_string(), p))
+        .collect();
+        let states = StateTable::new(GameProofs::default(), java);
+        let convert = |text: &str| {
+            let (state, quality, dropped) = to_java(&table, &states, text);
+            (java_palette_entry(&state).1, quality, dropped.len())
+        };
+        let likely = |text: &str| (text.to_string(), Quality::Likely, 0);
+        assert_eq!(
+            convert("minecraft:lit_redstone_lamp|"),
+            likely("minecraft:redstone_lamp|lit=true")
+        );
+        assert_eq!(
+            convert("minecraft:unpowered_repeater|"),
+            likely("minecraft:repeater|powered=false")
+        );
+        assert_eq!(
+            convert("minecraft:oak_double_slab|minecraft:vertical_half=top"),
+            likely("minecraft:oak_slab|type=double")
+        );
+        // Java has no such block, or it has no such property
+        assert_eq!(convert("minecraft:lit_stone|").1, Quality::NoPair);
+        assert_eq!(convert("minecraft:powered_oak_slab|").1, Quality::NoPair);
+        let wire = BlockState::from_counted("minecraft:redstone_wire|redstone_signal=7");
+        let signal = same_signal(&states, "redstone_wire", &wire).unwrap();
+        assert_eq!(signal.2, "7");
     }
 
     #[test]

@@ -347,6 +347,15 @@ static void on_mouse_down(id self, SEL cmd, id event) {
     settle();
 }
 
+static void on_mouse_up(id self, SEL cmd, id event) {
+    (void)self;
+    (void)cmd;
+    int x, y;
+    where(event, &x, &y);
+    ui_mouse_up(x, y);
+    settle();
+}
+
 static void on_mouse_move(id self, SEL cmd, id event) {
     (void)self;
     (void)cmd;
@@ -470,7 +479,9 @@ static id make_view(void) {
     objc.add_method(c, sel("acceptsFirstResponder"), (IMP)yes, "c@:");
     objc.add_method(c, sel("isOpaque"), (IMP)yes, "c@:");
     objc.add_method(c, sel("mouseDown:"), (IMP)on_mouse_down, "v@:@");
+    objc.add_method(c, sel("mouseUp:"), (IMP)on_mouse_up, "v@:@");
     objc.add_method(c, sel("mouseMoved:"), (IMP)on_mouse_move, "v@:@");
+    objc.add_method(c, sel("mouseDragged:"), (IMP)on_mouse_move, "v@:@");
     objc.add_method(c, sel("scrollWheel:"), (IMP)on_scroll, "v@:@");
     objc.add_method(c, sel("keyDown:"), (IMP)on_key, "v@:@");
     objc.add_method(c, sel("viewDidChangeBackingProperties"), (IMP)on_screen_change, "v@:");

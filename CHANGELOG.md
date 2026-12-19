@@ -7,6 +7,52 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.10.0] - 2026-12-18
+
+### Added
+
+- **A new design for the app, the same on every system.** What was found comes with what can be done about it right
+  below; the list has the rest of the window, and what is chosen in it, with how to fix it and what it touches, opens
+  beside it. Where there is nothing to list, each thing that can be done is a card that says what it does. Empty
+  panels are gone, and so are the counts of nothing.
+- **See what is wrong, in 3D and pixel by pixel.** The app shows each model as the game draws it, to be turned and
+  zoomed, with the cubes that are wrong in red; and its texture, with what those cubes take of it, inside the image or
+  out. **Models and textures** lists every one of a pack or a world, and opens them the same way. It is drawn by kebitx
+  itself, with no graphics card or library.
+- **What looks wrong is in the app,** in the seven languages. `kebitx analyze` had it and the app said nothing of it: UVs
+  outside the image, stretched textures, cubes inside out, animations that move nothing, bones that hang from nothing,
+  shaders the game ignores, textures too large for a phone.
+- **New checks, pixel by pixel:** faces in one plane that show different colours, and flicker; cubes with nothing
+  painted; images that cannot be read; flipbooks that ask for more frames than there are. On the 159 models of the game
+  itself and 902 of other packs, none of the first was a false alarm. Blocks and what is held or worn are now paired with their
+  textures too.
+- `kebitx_gallery`, `kebitx_view_open`, `kebitx_view_draw` and `kebitx_view_close` in the C ABI.
+- The window goes down to the size of a phone's on any system, and then takes the shape of one.
+- Tab goes through every button, and shows where it is; text boxes select, cut and copy; Ctrl+C on a finding copies
+  it whole; the path box completes what is typed, on Linux and macOS too.
+- **Bedrock to Java: 99.16 % of a real world's blocks with every state proven**, from 96.25 %. A switch that is off, on
+  a block Java has in one form only, is not a loss. Blocks Bedrock has two of and Java one (`lit_redstone_lamp`,
+  `powered_repeater`, `oak_double_slab`) go to Java's with its property, and redstone wire with its signal: they were
+  left as air.
+
+### Changed
+
+- **The Windows app is the shared window too,** and no longer one of its own: 2 100 lines less in its own file, and what is
+  improved is improved everywhere. Windows' file dialogs, files dropped on it, following the system's theme and screen
+  readers are as they were. Its settings are brought over the first time.
+- **Java to Bedrock on every core:** a world of 983 million blocks, 62 s to 18 s, with the
+  same bytes written.
+- **Worlds on every core.** Converting a world of 1 227 million blocks: 69 s to 11 s, with the same bytes written;
+  inspecting it: 8.1 s to 1.6 s.
+- **Worlds written take 12 % less:** the compressor makes codes for each block of data.
+- With `--features native`, the checksums of worlds are in C, with the processor's own instructions. Rust, C, Zig and
+  assembly were measured on the same work, and each job went to the one that won.
+
+### Fixed
+
+- The count of items "resting on less" changed from one run to the next.
+- A wet block could be counted with the quality of another that becomes the same in Java.
+
 ## [2.9.0] - 2026-12-18
 
 ### Added
@@ -587,7 +633,8 @@ packs and mods to Bedrock. It is written in Rust with the standard library only.
 - Java shaders have no general Bedrock equivalent.
 - The tests were run on Windows by the author. Linux and macOS are covered by CI.
 
-[Unreleased]: https://github.com/Brashkie/kebitx/compare/v2.9.0...HEAD
+[Unreleased]: https://github.com/Brashkie/kebitx/compare/v2.10.0...HEAD
+[2.10.0]: https://github.com/Brashkie/kebitx/compare/v2.9.0...v2.10.0
 [2.9.0]: https://github.com/Brashkie/kebitx/compare/v2.8.0...v2.9.0
 [2.8.0]: https://github.com/Brashkie/kebitx/compare/v2.7.0...v2.8.0
 [2.7.0]: https://github.com/Brashkie/kebitx/compare/v2.6.0...v2.7.0

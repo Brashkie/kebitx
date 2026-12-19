@@ -7,6 +7,8 @@
 //! What is written is read back by [`crate::leveldb`] in the tests.
 
 use crate::leveldb::masked_crc;
+use kebitx_core::par::{par_map, threads};
+use std::ops::Range;
 use std::path::Path;
 
 /// About LevelDB's own sizes: a block of a table, and a table.
@@ -161,8 +163,8 @@ pub fn write_db(dir: &Path, mut entries: Vec<(Vec<u8>, Vec<u8>)>) -> std::io::Re
     put_varint(&mut edit, 1);
     put_varint(&mut edit, COMPARATOR.len() as u64);
     edit.extend_from_slice(COMPARATOR);
-    // file numbers: the manifest is 1, the tables from 3, and the log the game opens after
-    let mut number = 3u64;
+    // what goes in each table, which each core then writes on its own
+    let mut ranges: Vec<Range<usize>> = Vec::new();
     let mut start = 0;
     while start < entries.len() {
         let mut end = start;
@@ -171,25 +173,36 @@ pub fn write_db(dir: &Path, mut entries: Vec<(Vec<u8>, Vec<u8>)>) -> std::io::Re
             size += entries[end].0.len() + entries[end].1.len();
             end += 1;
         }
-        let part: Vec<(&[u8], &[u8])> = entries[start..end]
-            .iter()
-            .map(|(k, v)| (k.as_slice(), v.as_slice()))
-            .collect();
-        let bytes = table_file(&part, sequence);
-        std::fs::write(dir.join(format!("{number:06}.ldb")), &bytes)?;
-        let smallest = internal_key(part[0].0, sequence);
-        let largest = internal_key(part[part.len() - 1].0, sequence);
-        put_varint(&mut edit, 7);
-        put_varint(&mut edit, LEVEL);
-        put_varint(&mut edit, number);
-        put_varint(&mut edit, bytes.len() as u64);
-        put_varint(&mut edit, smallest.len() as u64);
-        edit.extend_from_slice(&smallest);
-        put_varint(&mut edit, largest.len() as u64);
-        edit.extend_from_slice(&largest);
-        number += 1;
+        ranges.push(start..end);
         start = end;
     }
+    // file numbers: the manifest is 1, the tables from 3, and the log the game opens after
+    let first = 3u64;
+    let tables: Vec<(u64, Range<usize>)> = (first..).zip(ranges).collect();
+    for group in tables.chunks(threads() * 4) {
+        let sizes = par_map(group, |(number, range)| {
+            let part: Vec<(&[u8], &[u8])> = entries[range.clone()]
+                .iter()
+                .map(|(k, v)| (k.as_slice(), v.as_slice()))
+                .collect();
+            let bytes = table_file(&part, sequence);
+            std::fs::write(dir.join(format!("{number:06}.ldb")), &bytes)?;
+            Ok::<usize, std::io::Error>(bytes.len())
+        });
+        for ((number, range), size) in group.iter().zip(sizes) {
+            let smallest = internal_key(&entries[range.start].0, sequence);
+            let largest = internal_key(&entries[range.end - 1].0, sequence);
+            put_varint(&mut edit, 7);
+            put_varint(&mut edit, LEVEL);
+            put_varint(&mut edit, *number);
+            put_varint(&mut edit, size? as u64);
+            put_varint(&mut edit, smallest.len() as u64);
+            edit.extend_from_slice(&smallest);
+            put_varint(&mut edit, largest.len() as u64);
+            edit.extend_from_slice(&largest);
+        }
+    }
+    let number = first + tables.len() as u64;
     let log_number = number;
     // an empty log, as a closed database has
     std::fs::write(dir.join(format!("{log_number:06}.log")), [])?;

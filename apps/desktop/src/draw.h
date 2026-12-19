@@ -23,6 +23,12 @@ typedef enum { FACE_REGULAR, FACE_BOLD, FACES } Face;
  * when it is not a TrueType font with outlines. */
 int font_add(Face face, const char *path);
 
+/* The same from memory, which has to stay as it is: a file can be mapped instead of read. */
+int font_add_memory(Face face, const void *data, size_t size);
+
+/* Called once for a character no font has: if it adds more fonts and returns 1, it is looked for again. */
+void font_on_missing(int (*more)(void));
+
 /* How far down from the top of a line of text its letters stand, and how tall a line is. */
 int text_ascent(int size);
 int text_height(int size);
@@ -67,7 +73,11 @@ typedef enum {
     ICON_ALERT,
     ICON_SEARCH,
     ICON_LIST,
-    ICON_BACK
+    ICON_BACK,
+    ICON_CUBE,
+    ICON_IMAGE,
+    ICON_INFO,
+    ICON_CLOCK
 } Icon;
 
 /* An icon in the square of `size` pixels from `x`, `y`. */

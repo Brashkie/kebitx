@@ -20,6 +20,10 @@
 //! char*       kebitx_convert(path, base, progress, user); // a world as a new one of the other edition
 //! char*       kebitx_build(const char* path, const char* target); // an add-on project
 //! char*       kebitx_compare(path, before, progress, user); // what changed, and what works no more
+//! char*       kebitx_gallery(path, progress, user); // every model and texture, to look at
+//! void*       kebitx_view_open(const char* view);   // one of them, or what a finding points at
+//! void        kebitx_view_draw(v, flat, turn, tilt, zoom, ground, pixels, w, h);
+//! void        kebitx_view_close(void* v);
 //! int         kebitx_set_language(const char* code); // what reports say from now on
 //! const char* kebitx_languages(void);           // static: every code and name
 //! const char* kebitx_tr(const char* english);   // a text of the list, translated
@@ -36,6 +40,7 @@ pub mod package;
 pub mod places;
 pub mod project;
 pub mod repair;
+pub mod visual;
 pub mod world;
 
 use kebitx_core::analyze::{
@@ -49,6 +54,7 @@ use kebitx_core::manifest::{pack_at, packs_in, parse_version, world_packs, PackK
 use kebitx_core::passes::unused_asset;
 use kebitx_core::report::Issue;
 use kebitx_core::vanilla::VanillaCatalog;
+use kebitx_core::view::{Camera, View};
 use kebitx_java::modset::Progress;
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -314,6 +320,102 @@ pub unsafe extern "C" fn kebitx_compare(
     })))
 }
 
+/// Every model and texture of a pack or a world: a JSON report whose notes are
+/// `what\tname\tsize\twhere\tview`, with `world_view` and `gallery`; each `view` is for
+/// `kebitx_view_open`. `progress` as in `kebitx_report_with_progress`.
+///
+/// # Safety
+/// As `kebitx_report_with_progress`.
+#[no_mangle]
+pub unsafe extern "C" fn kebitx_gallery(
+    path: *const c_char,
+    progress: ProgressFn,
+    user: *mut c_void,
+) -> *mut c_char {
+    // SAFETY: passed on with the caller's guarantee.
+    let Some(path) = (unsafe { text_of(path) }) else {
+        return std::ptr::null_mut();
+    };
+    let mut go = |stage: &str, done: usize, total: usize| {
+        let Some(f) = progress else { return true };
+        let stage = CString::new(stage.replace('\0', "")).unwrap_or_default();
+        // SAFETY: the caller guarantees `f` and `user`; `stage` outlives the call.
+        unsafe { f(stage.as_ptr(), done as c_uint, total as c_uint, user) == 0 }
+    };
+    out(catch_unwind(AssertUnwindSafe(|| {
+        visual::gallery(Path::new(&path), &mut go)
+    })))
+}
+
+/// Opens what a finding or a row of `kebitx_gallery` says can be seen. `what`, unless NULL, is told
+/// what there is: 1 a model, 2 an image, 3 both. NULL if it cannot be shown. To be closed with
+/// `kebitx_view_close`.
+///
+/// # Safety
+/// `view` as the `path` of `kebitx_report`; `what` must be NULL or point to an `int`.
+#[no_mangle]
+pub unsafe extern "C" fn kebitx_view_open(view: *const c_char, what: *mut c_int) -> *mut View {
+    // SAFETY: passed on with the caller's guarantee.
+    let Some(key) = (unsafe { text_of(view) }) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(Some(view)) = catch_unwind(|| View::open(&key)) else {
+        return std::ptr::null_mut();
+    };
+    if !what.is_null() {
+        let there = c_int::from(view.has_model()) | c_int::from(view.has_image()) << 1;
+        // SAFETY: not NULL, and the caller guarantees the rest.
+        unsafe { *what = there };
+    }
+    Box::into_raw(Box::new(view))
+}
+
+/// Draws it in `pixels`, `w` by `h` of 0xRRGGBB, over `ground`: the model turned by `turn` and `tilt`
+/// degrees; or with `flat` its image, moved by as many pixels. Nothing is drawn if it panics.
+///
+/// # Safety
+/// `v` must be NULL or a view that was opened and not closed, used by no other thread now; `pixels`
+/// must have room for `w` times `h`.
+#[no_mangle]
+pub unsafe extern "C" fn kebitx_view_draw(
+    v: *const View,
+    flat: c_int,
+    turn: f64,
+    tilt: f64,
+    zoom: f64,
+    ground: u32,
+    pixels: *mut u32,
+    w: c_int,
+    h: c_int,
+) {
+    if v.is_null() || pixels.is_null() || w <= 0 || h <= 0 {
+        return;
+    }
+    let (w, h) = (w as usize, h as usize);
+    // SAFETY: not NULL, and the caller guarantees the rest.
+    let (view, out) = unsafe { (&*v, std::slice::from_raw_parts_mut(pixels, w * h)) };
+    let camera = Camera { turn, tilt, zoom };
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if flat != 0 {
+            view.draw_image(camera, ground, w, out);
+        } else {
+            view.draw_model(camera, ground, w, out);
+        }
+    }));
+}
+
+/// Ends with a view. NULL is accepted and ignored.
+///
+/// # Safety
+/// `v` must be NULL or a view that was opened and not closed yet.
+#[no_mangle]
+pub unsafe extern "C" fn kebitx_view_close(v: *mut View) {
+    if !v.is_null() {
+        // SAFETY: the caller guarantees it came from `Box::into_raw` in `kebitx_view_open`.
+        drop(unsafe { Box::from_raw(v) });
+    }
+}
+
 /// Chooses the language of what is said from now on, for the whole process, by
 /// its code: `es`, `pt-BR`, ... Returns 1, or 0 with nothing changed if there is no
 /// such language.
@@ -425,7 +527,7 @@ pub unsafe extern "C" fn kebitx_string_free(s: *mut c_char) {
 
 /// The report, built with the safe engine. `None` if `root` is not a folder.
 pub fn analyze_to_json(root: &Path) -> Option<String> {
-    bedrock_json(root, &mut |_, _, _| true).ok()
+    bedrock_json(root, &mut |_, _, _| true, None).ok()
 }
 
 /// Why there is no report.
@@ -455,17 +557,22 @@ fn nothing_report(root: &Path) -> String {
     .json(root)
 }
 
-fn bedrock_json(root: &Path, go: Progress) -> Result<String, Stopped> {
+/// `seen`, if it is asked for, gets what looks wrong in models and textures.
+fn bedrock_json(
+    root: &Path,
+    go: Progress,
+    seen: Option<&mut Vec<visual::Sight>>,
+) -> Result<String, Stopped> {
     if !root.is_dir() {
         return Err(Stopped::NotAFolder);
     }
-    if !go(tr("Reading the game"), 0, 4) {
+    if !go(tr("Reading the game"), 0, 5) {
         return Err(Stopped::Cancelled);
     }
     let catalog = VanillaCatalog::discover().unwrap_or_else(VanillaCatalog::empty);
     let is_world = is_world(root);
     let single = !is_world && (is_resource_pack(root) || resource_packs_in(root).is_empty());
-    if !go(tr("Checking references"), 1, 4) {
+    if !go(tr("Checking references"), 1, 5) {
         return Err(Stopped::Cancelled);
     }
     let reports = if single {
@@ -483,7 +590,7 @@ fn bedrock_json(root: &Path, go: Progress) -> Result<String, Stopped> {
     } else {
         parse_version(&catalog.version)
     };
-    if !go(tr("Checking compatibility"), 2, 4) {
+    if !go(tr("Checking compatibility"), 2, 5) {
         return Err(Stopped::Cancelled);
     }
     let compat_errors = if single {
@@ -492,8 +599,14 @@ fn bedrock_json(root: &Path, go: Progress) -> Result<String, Stopped> {
         check_world(root, game).errors()
     };
 
-    if !go(tr("Looking for unused files"), 3, 4) {
+    if !go(tr("Looking for unused files"), 3, 5) {
         return Err(Stopped::Cancelled);
+    }
+    if let Some(seen) = seen {
+        if !go(tr("Checking models and textures"), 4, 5) {
+            return Err(Stopped::Cancelled);
+        }
+        *seen = visual::sights(&packs, &catalog);
     }
     let num = |n: usize| Json::Num(n as f64);
     let s = |v: &str| Json::Str(v.to_string());
@@ -817,7 +930,8 @@ fn bedrock_report(root: &Path, go: Progress) -> Option<String> {
     if holds_nothing(root) {
         return Some(nothing_report(root));
     }
-    let report = match bedrock_json(root, go) {
+    let mut seen = Vec::new();
+    let report = match bedrock_json(root, go, Some(&mut seen)) {
         Ok(report) => json::parse(&report).ok()?,
         Err(Stopped::Cancelled) => return Some(cancelled(root)),
         Err(Stopped::NotAFolder) => return None,
@@ -915,7 +1029,7 @@ fn bedrock_report(root: &Path, go: Progress) -> Option<String> {
     let game = text(&report, "game_version");
     let mode = text(&report, "mode");
     // nothing was checked, and that is no verdict either
-    let unchecked = if !problems.is_empty() || !dead.is_empty() {
+    let unchecked = if !problems.is_empty() || !dead.is_empty() || !seen.is_empty() {
         None
     } else if mode == "world" && count("packs") == 0 {
         Some((
@@ -953,6 +1067,19 @@ fn bedrock_report(root: &Path, go: Progress) -> Option<String> {
         };
         return Some(lines.json(root));
     }
+    let lines_seen = |note: bool, cause: bool| -> Vec<String> {
+        seen.iter()
+            .filter(|s| s.note == note)
+            .flat_map(|s| {
+                if cause {
+                    vec![s.cause()]
+                } else {
+                    s.lines.clone()
+                }
+            })
+            .collect()
+    };
+    let list = |v: Vec<String>| Json::Arr(v.into_iter().map(Json::Str).collect());
     let lines = Lines {
         kind: tr(if mode == "world" {
             "Bedrock world"
@@ -976,9 +1103,18 @@ fn bedrock_report(root: &Path, go: Progress) -> Option<String> {
             tf("Unused assets: {0}", &[&count("unused_assets")]),
         ],
         problems,
-        notes: Vec::new(),
+        notes: lines_seen(true, false),
         extra: {
+            let packs = if mode == "world" {
+                world_packs(root)
+            } else {
+                vec![pack_at(root)]
+            };
             let mut extra = vec![
+                ("looks".to_string(), list(lines_seen(false, false))),
+                ("look_causes".to_string(), list(lines_seen(false, true))),
+                ("note_causes".to_string(), list(lines_seen(true, true))),
+                ("gallery".to_string(), Json::Bool(visual::has_any(&packs))),
                 (
                     "dead".to_string(),
                     Json::Arr(dead.into_iter().map(Json::Str).collect()),

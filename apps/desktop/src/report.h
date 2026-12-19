@@ -8,6 +8,7 @@
 typedef struct {
     int is_problem;
     int is_dead; /* names what does not exist: that part does nothing */
+    int is_look; /* a model or a texture that looks wrong */
     char *text;
 } Row;
 
@@ -18,7 +19,7 @@ typedef struct {
     long broken;
     Row *rows; /* problems first, then the rest */
     size_t row_count;
-    Row *causes; /* one per thing to fix: count\twhat\tfix\tplaces */
+    Row *causes; /* one per thing to fix: count\twhat\tfix\tplaces, and perhaps \tview */
     size_t cause_count;
     char *fingerprint; /* a repair's preview: what applying it must match */
     char *backup;      /* a repair kept: where to undo it from */
@@ -32,6 +33,7 @@ typedef struct {
     int compare;       /* it can be compared with an earlier version */
     int compared;      /* the notes are what changed since one */
     char *targets;     /* an add-on project: what it can be built into */
+    int gallery;       /* it has models or textures to look at; or it is the list of them */
     int convert;       /* it can be converted to the other edition */
     int world_view;    /* the notes are what a world has saved */
 } Report;

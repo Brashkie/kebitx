@@ -79,13 +79,13 @@ pub fn build(b: *std.Build) void {
     //   cargo rustc --release -p kebitx-ffi --crate-type staticlib
     //   zig build -Dtarget=x86_64-windows-msvc -Dengine=../../target/release/kebitx_ffi.lib
     if (b.option([]const u8, "engine", "The engine as a static library, to have it inside")) |engine| {
-        exe.addCSourceFiles(.{ .files = &.{ "src/report.c", "src/win32.c", "src/inside.c" }, .flags = &(flags ++ [_][]const u8{"-DENGINE_INSIDE", "-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_WARNINGS" }) });
+        exe.addCSourceFiles(.{ .files = &.{ "src/report.c", "src/draw.c", "src/ui.c", "src/win32.c", "src/inside.c" }, .flags = &(flags ++ [_][]const u8{"-DENGINE_INSIDE", "-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_WARNINGS" }) });
         exe.addObjectFile(.{ .cwd_relative = b.pathFromRoot(engine) });
         for ([_][]const u8{ "ntdll", "userenv", "ws2_32", "dbghelp", "synchronization" }) |lib| exe.linkSystemLibrary(lib);
     } else {
-        exe.addCSourceFiles(.{ .files = &.{ "src/report.c", "src/win32.c" }, .flags = &flags });
+        exe.addCSourceFiles(.{ .files = &.{ "src/report.c", "src/draw.c", "src/ui.c", "src/win32.c" }, .flags = &flags });
     }
-    for ([_][]const u8{ "user32", "gdi32", "comctl32", "comdlg32", "shell32", "shlwapi", "ole32", "advapi32", "dwmapi", "uxtheme" }) |lib| {
+    for ([_][]const u8{ "user32", "gdi32", "shell32", "ole32", "oleaut32", "oleacc", "advapi32", "dwmapi", "imm32" }) |lib| {
         exe.linkSystemLibrary(lib);
     }
     b.installArtifact(exe);

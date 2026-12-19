@@ -115,16 +115,16 @@ impl ItemTable {
                 Some((id.clone(), name.to_string()))
             })
             .collect();
-        let bedrock_names = bedrock_lang
-            .iter()
-            .filter_map(|(k, v)| {
-                let id = k
-                    .strip_prefix("item.")
-                    .or_else(|| k.strip_prefix("tile."))?
-                    .strip_suffix(".name")?;
-                (!id.contains('.')).then(|| (id.to_string(), v.clone()))
-            })
-            .collect();
+        // what is said of an item counts over what is said of a block of the same name
+        let mut bedrock_names = HashMap::new();
+        for kind in ["tile.", "item."] {
+            for (key, name) in bedrock_lang {
+                let id = key.strip_prefix(kind).and_then(|k| k.strip_suffix(".name"));
+                if let Some(id) = id.filter(|id| !id.contains('.')) {
+                    bedrock_names.insert(id.to_string(), name.clone());
+                }
+            }
+        }
         let bedrock_own = bedrock_lang
             .keys()
             .filter_map(|k| k.strip_prefix("item.")?.strip_suffix(".name"))

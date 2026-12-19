@@ -411,3 +411,57 @@ Choose a folder or a file, or open a .mcpack, .mcaddon or .mcworld with Kebitx f
 Allow access
 File
 Filter the list
+they flicker: the game draws one or the other at random; move one of them a little (0.01 is enough), or give it an inflate
+they are not seen, unless the material ignores transparency; paint them on the texture, correct their UV, or remove them
+the game may show the missing texture; export the image again as PNG ({0})
+the frames past the end show nothing or another texture; add them to the image, or remove them from the list
+those faces show transparent or wrong pixels; move their UVs inside the canvas, or enlarge texture_width/height and the image
+the texture is deformed; resize the image to a {0}:{1} proportion, or declare its real size in the model
+that part never moves; name the bones in the animation as the model names them, or use an animation made for this model
+the bone hangs from the root and does not follow the body; add a bone named {0}, or name an existing one as parent
+animations and visibility rules reach only one of them; rename the copies
+those cubes render inside out: seen from outside they mostly disappear (sometimes done on purpose, e.g. a sight's reticle); if not intended, make every size positive and inflate no smaller than -size/2
+they never render; harmless, but they can be removed
+the bone vanishes while this animation plays; if that part should stay visible, this is why it does not
+the bone becomes huge while this animation plays; if it looks wrong, this scale is the cause
+the normal game ignores compiled shaders: the pack changes nothing; use a Vibrant Visuals pack (atmospherics, lighting, ...) instead
+shows only on a device that supports Vibrant Visuals, with it chosen in the video settings; elsewhere the world looks as without it
+the game shows it small; a 256×256 PNG looks the same and weighs a fraction
+fine on a PC, a large share of a phone's video memory; if the detail is not needed, halve it (keeping the proportion)
+the content is not what the name says: it has no transparency, and tools that trust the name misread it; convert it to a real PNG
+every cube is drawn every frame; on a weak phone many of these at once cost frame rate — merge or remove hidden cubes
+Bone: {0}
+{0}: {1} cube(s) show what is outside their image
+{0}: stretched, the image is {1} × {2} and the model expects {3} × {4}
+The animation {0} moves nothing
+{0}: the bone {1} hangs from {2}, which is not there
+{0}: more than one bone called {1}
+{0}: {1} cube(s) inside out
+{0}: {1} pair(s) of faces fight for the same place
+{0}: {1} of {2} cubes have nothing painted
+{0}: the image is damaged
+{0}: asks for {1} frames, and the image has {2}
+{0}: {1} cube(s) of size 0
+{0}: the bone {1} is scaled to {2}
+{0}: {1} compiled shader(s)
+{0}: Vibrant Visuals ({1})
+{0}: {1} × {2}, {3} MB of video memory
+{0}: the icon is {1} × {2}
+{0}: the image is really a {1}
+{0}: {1} cubes in {2} bones
+Looking for models and textures
+Checking models and textures
+Its texture is chosen while playing, or by a block
+{0} cubes
+Models and textures
+Models: {0}
+Textures: {0}
+Model
+Texture
+Looks wrong
+1 thing that looks wrong
+{0} things that look wrong
+Shows each model in 3D and each texture, pixel by pixel.
+Drag to turn it, wheel to zoom
+Could not list the models and textures
+Shown with the only texture of the same name

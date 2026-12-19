@@ -17,19 +17,21 @@
 
 use crate::filesystem::{
     all_files, asset_stem, discover_animation_files, discover_entities, discover_models,
-    discover_render_controllers,
+    discover_render_controllers, json_files,
 };
 use crate::image::dimensions;
 use crate::json::{self, Json};
 use crate::manifest::{Pack, PackKind};
 use crate::par::par_map;
+use crate::parser::atlas::parse_atlas;
 use crate::parser::model::{parse_models, CubeUv, ModelDef};
 use crate::parser::render_controller::{classify, Slot, SlotRef};
-use crate::parser::{parse_client_entity, ClientEntityDecl};
+use crate::parser::{parse_attachable, parse_client_entity, ClientEntityDecl};
+use crate::pixels;
 use crate::registry::controller::ControllerRegistry;
 use crate::vanilla::VanillaCatalog;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Box UV overflow tolerated, in texels (fractional sizes round loosely).
 const BOX_TOLERANCE: f64 = 1.0;
@@ -49,6 +51,9 @@ pub enum GraphicsIssue {
         worst: f64,
         /// Bone of the worst cube.
         bone: String,
+        /// Which ones, counting the model's cubes in order.
+        which: Vec<usize>,
+        model: PathBuf,
     },
     Stretched {
         geometry: String,
@@ -56,6 +61,8 @@ pub enum GraphicsIssue {
         declared: [f64; 2],
         image: (u32, u32),
         entities: Vec<String>,
+        model: PathBuf,
+        picture: PathBuf,
     },
     /// An animation none of whose bones exist in any of the entity's models:
     /// the whole animation does nothing. Usually a bone renamed in the model
@@ -88,12 +95,52 @@ pub enum GraphicsIssue {
         file: String,
         cubes: usize,
         bone: String,
+        which: Vec<usize>,
+        model: PathBuf,
     },
     /// Cubes of size 0 × 0 × 0 with no inflate: they never render.
     EmptyCubes {
         geometry: String,
         file: String,
         cubes: usize,
+    },
+    /// Faces in one plane, one over the other, that show different colours:
+    /// they flicker. See `pixels`.
+    FightingFaces {
+        geometry: String,
+        file: String,
+        texture: String,
+        /// Pairs of faces.
+        pairs: usize,
+        bone: String,
+        which: Vec<usize>,
+        model: PathBuf,
+        picture: PathBuf,
+    },
+    /// Cubes that show only fully transparent pixels, in every texture the
+    /// model is drawn with.
+    UnpaintedCubes {
+        geometry: String,
+        file: String,
+        texture: String,
+        /// Of how many the model has.
+        of: usize,
+        which: Vec<usize>,
+        model: PathBuf,
+        picture: PathBuf,
+    },
+    /// An image whose pixels cannot be read.
+    DamagedImage {
+        file: String,
+        why: String,
+        image: PathBuf,
+    },
+    /// A flipbook that asks for frames its image does not have.
+    FlipbookFrames {
+        texture: String,
+        there: u64,
+        asked: u64,
+        image: PathBuf,
     },
     /// An animation scales a bone to 0 (it vanishes while the animation plays)
     /// or to 20× or more. Often intended — hiding a weapon — so information.
@@ -121,6 +168,7 @@ impl GraphicsIssue {
         matches!(
             self,
             GraphicsIssue::EmptyCubes { .. }
+                | GraphicsIssue::UnpaintedCubes { .. }
                 | GraphicsIssue::AnimationScale { .. }
                 | GraphicsIssue::VibrantVisuals { .. }
         )
@@ -141,6 +189,8 @@ pub struct GraphicsReport {
     /// animations, counted, not reported.
     pub animations_partial: usize,
     pub issues: Vec<GraphicsIssue>,
+    /// Model (lowercased) -> an image it is certainly drawn with.
+    pub images: HashMap<String, PathBuf>,
 }
 
 pub fn check(packs: &[Pack], catalog: &VanillaCatalog) -> GraphicsReport {
@@ -169,7 +219,7 @@ pub fn check(packs: &[Pack], catalog: &VanillaCatalog) -> GraphicsReport {
             .and_then(|src| json::parse(&src).ok())
             .map(|root| parse_models(&root))
             .unwrap_or_default();
-        (format!("{}/{rel}", p.folder), defs)
+        (format!("{}/{rel}", p.folder), f.clone(), defs)
     });
     // bone parents are checked once every model is known: a child model may
     // hang its bones from the bones of the model it inherits from
@@ -182,11 +232,11 @@ pub fn check(packs: &[Pack], catalog: &VanillaCatalog) -> GraphicsReport {
         wanted: Vec<(String, String)>,
     }
     let mut parents_to_check: Vec<Pending> = Vec::new();
-    for (place, defs) in parsed {
+    for (place, path, defs) in parsed {
         for m in defs {
             report.models += 1;
-            uv_bounds(&m, &place, &mut report);
-            structure(&m, &place, &mut report);
+            uv_bounds(&m, &place, &path, &mut report);
+            structure(&m, &place, &path, &mut report);
             let own: HashSet<String> = m
                 .bones
                 .iter()
@@ -209,7 +259,11 @@ pub fn check(packs: &[Pack], catalog: &VanillaCatalog) -> GraphicsReport {
             models
                 .entry(m.identifier.to_ascii_lowercase())
                 .or_default()
-                .push(m);
+                .push(Placed {
+                    def: m,
+                    file: place.clone(),
+                    path: path.clone(),
+                });
         }
     }
     for Pending {
@@ -241,31 +295,49 @@ pub fn check(packs: &[Pack], catalog: &VanillaCatalog) -> GraphicsReport {
 
     shaders(&rps, &mut report);
 
-    // every client entity, parsed once on every core, kept in file order
+    let entities = entities_in(&rps);
+
+    let images = images_of(&rps);
+    let pairs = pairs_in(packs, catalog);
+    report.images = pairs.images(&images);
+    stretched(&models, &pairs, &images, &mut report);
+    painted(&models, &pairs, &images, &mut report);
+    report.issues.extend(pixels::damaged(&rps));
+    report.issues.extend(pixels::flipbooks(&rps, &images));
+    animation_bones(&rps, &models, &entities, &mut report);
+    report
+}
+
+/// Every client entity, parsed once on every core, kept in file order.
+fn entities_in(rps: &[&Pack]) -> Vec<ClientEntityDecl> {
     let entity_files: Vec<PathBuf> = rps
         .iter()
         .flat_map(|p| discover_entities(&p.root))
         .collect();
-    let entities: Vec<ClientEntityDecl> = par_map(&entity_files, |f| {
+    par_map(&entity_files, |f| {
         crate::snapshot::read_to_string(f)
             .ok()
             .and_then(|s| parse_client_entity(&s).ok())
     })
     .into_iter()
     .flatten()
-    .collect();
-
-    stretched(&rps, &models, &entities, catalog, &mut report);
-    animation_bones(&rps, &models, &entities, &mut report);
-    report
+    .collect()
 }
 
 /// Model identifier (lowercased) -> every definition of it.
-type Models = HashMap<String, Vec<ModelDef>>;
+type Models = HashMap<String, Vec<Placed>>;
+
+/// A model and where it is written.
+struct Placed {
+    def: ModelDef,
+    /// As people read it: the pack and the path in it.
+    file: String,
+    path: PathBuf,
+}
 
 /// Checks that need only the model itself: repeated bone names, cubes turned
 /// inside out, cubes that never render.
-fn structure(m: &ModelDef, place: &str, report: &mut GraphicsReport) {
+fn structure(m: &ModelDef, place: &str, path: &Path, report: &mut GraphicsReport) {
     let mut seen: HashMap<String, usize> = HashMap::new();
     for b in &m.bones {
         *seen.entry(b.name.to_ascii_lowercase()).or_default() += 1;
@@ -284,28 +356,32 @@ fn structure(m: &ModelDef, place: &str, report: &mut GraphicsReport) {
         });
     }
 
-    let (mut inverted, mut first_inverted, mut empty) = (0, String::new(), 0);
+    let (mut inverted, mut first_inverted, mut empty) = (Vec::new(), String::new(), 0);
+    let mut number = 0;
     for b in &m.bones {
         for c in &b.cubes {
             let negative = c.size.iter().any(|&s| s < 0.0);
             // a side that exists but is shrunk past zero by a negative inflate
             let shrunk = c.size.iter().any(|&s| s > 0.0 && s + 2.0 * c.inflate < 0.0);
             if negative || shrunk {
-                inverted += 1;
+                inverted.push(number);
                 if first_inverted.is_empty() {
                     first_inverted = b.name.clone();
                 }
             } else if c.size == [0.0; 3] && c.inflate <= 0.0 {
                 empty += 1;
             }
+            number += 1;
         }
     }
-    if inverted > 0 {
+    if !inverted.is_empty() {
         report.issues.push(GraphicsIssue::InvertedCubes {
             geometry: m.identifier.clone(),
             file: place.to_string(),
-            cubes: inverted,
+            cubes: inverted.len(),
             bone: first_inverted,
+            which: inverted,
+            model: path.to_path_buf(),
         });
     }
     if empty > 0 {
@@ -397,9 +473,9 @@ fn extreme_scale(bone: &Json) -> Option<[f64; 3]> {
 /// The canvas of a model, only if every definition of it agrees.
 fn canvas(id: &str, models: &Models) -> Option<[f64; 2]> {
     let defs = models.get(&id.to_ascii_lowercase())?;
-    let first = defs.first()?.texture_size?;
+    let first = defs.first()?.def.texture_size?;
     defs.iter()
-        .all(|d| d.texture_size == Some(first))
+        .all(|d| d.def.texture_size == Some(first))
         .then_some(first)
 }
 
@@ -416,7 +492,7 @@ fn model_bones(id: &str, models: &Models) -> Option<HashSet<String>> {
         if !visited.insert(cur.clone()) || visited.len() > 64 {
             continue;
         }
-        for m in models.get(&cur)? {
+        for Placed { def: m, .. } in models.get(&cur)? {
             out.extend(m.bones.iter().map(|b| b.name.to_ascii_lowercase()));
             if let Some(parent) = &m.parent {
                 todo.push(parent.to_ascii_lowercase());
@@ -552,12 +628,13 @@ fn animation_bones(
     }
 }
 
-fn uv_bounds(m: &ModelDef, place: &str, report: &mut GraphicsReport) {
+fn uv_bounds(m: &ModelDef, place: &str, path: &Path, report: &mut GraphicsReport) {
     let Some([w, h]) = m.texture_size else {
         report.models_without_canvas += 1;
         return;
     };
-    let mut cubes_out = 0;
+    let mut which = Vec::new();
+    let mut number = 0;
     let mut worst = 0.0_f64;
     let mut worst_bone = String::new();
     for bone in &m.bones {
@@ -584,21 +661,24 @@ fn uv_bounds(m: &ModelDef, place: &str, report: &mut GraphicsReport) {
                 None => 0.0,
             };
             if over > 0.0 {
-                cubes_out += 1;
+                which.push(number);
                 if over > worst {
                     worst = over;
                     worst_bone = bone.name.clone();
                 }
             }
+            number += 1;
         }
     }
-    if cubes_out > 0 {
+    if !which.is_empty() {
         report.issues.push(GraphicsIssue::UvOutside {
             geometry: m.identifier.clone(),
             file: place.to_string(),
-            cubes: cubes_out,
+            cubes: which.len(),
             worst,
             bone: worst_bone,
+            which,
+            model: path.to_path_buf(),
         });
     }
 }
@@ -636,14 +716,8 @@ fn overflow((u0, u1): (f64, f64), (v0, v1): (f64, f64), w: f64, h: f64) -> f64 {
     [-u0, u1 - w, -v0, v1 - h].into_iter().fold(0.0, f64::max)
 }
 
-fn stretched(
-    rps: &[&Pack],
-    models: &Models,
-    decls: &[ClientEntityDecl],
-    catalog: &VanillaCatalog,
-    report: &mut GraphicsReport,
-) {
-    // texture stem -> image file, across every resource pack
+/// Texture path, as it is compared -> its image, across every resource pack.
+pub fn images_of(rps: &[&Pack]) -> HashMap<String, PathBuf> {
     let mut images: HashMap<String, PathBuf> = HashMap::new();
     for p in rps {
         for f in all_files(&p.root.join("textures")) {
@@ -654,6 +728,119 @@ fn stretched(
             }
         }
     }
+    images
+}
+
+/// Which textures each model is drawn with.
+pub struct Pairs {
+    /// (geometry, texture path) -> entities using that pair.
+    known: BTreeMap<(String, String), Vec<String>>,
+    /// Models (lowercased) that are also drawn with something chosen while
+    /// playing, or scrolled.
+    open: HashSet<String>,
+}
+
+impl Pairs {
+    /// The image of each of those textures, if it is in the packs.
+    fn images(&self, images: &HashMap<String, PathBuf>) -> HashMap<String, PathBuf> {
+        let found = |(g, t): (String, String)| Some((g, images.get(&asset_stem(&t))?.clone()));
+        self.textures().into_iter().filter_map(found).collect()
+    }
+
+    /// A texture each model is certainly drawn with: the first, by model.
+    pub fn textures(&self) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        for (geometry, texture) in self.known.keys() {
+            out.entry(geometry.to_ascii_lowercase())
+                .or_insert_with(|| texture.clone());
+        }
+        out
+    }
+}
+
+/// Every pair the render controllers of these packs say.
+pub fn pairs_in(packs: &[Pack], catalog: &VanillaCatalog) -> Pairs {
+    let rps: Vec<&Pack> = packs
+        .iter()
+        .filter(|p| p.manifest.kind == PackKind::Resources)
+        .collect();
+    let mut decls = entities_in(&rps);
+    let held: Vec<PathBuf> = rps
+        .iter()
+        .flat_map(|p| json_files(&p.root.join("attachables")))
+        .collect();
+    let held = par_map(&held, |f| {
+        parse_attachable(&crate::snapshot::read_to_string(f).ok()?)
+    });
+    decls.extend(held.into_iter().flatten());
+    let mut pairs = pairs_of(&rps, &decls, catalog);
+    block_pairs(packs, &rps, &mut pairs);
+    pairs
+}
+
+/// Blocks with a model of their own and one material for all of it.
+fn block_pairs(packs: &[Pack], rps: &[&Pack], pairs: &mut Pairs) {
+    let mut tiles: HashMap<String, Vec<String>> = HashMap::new();
+    for p in rps {
+        let atlas = crate::snapshot::read_to_string(p.root.join("textures/terrain_texture.json"))
+            .ok()
+            .and_then(|s| parse_atlas(&s).ok());
+        for e in atlas.into_iter().flatten() {
+            tiles.entry(e.shortname).or_insert(e.paths);
+        }
+    }
+    let files: Vec<PathBuf> = packs
+        .iter()
+        .filter(|p| p.manifest.kind != PackKind::Resources)
+        .flat_map(|p| json_files(&p.root.join("blocks")))
+        .collect();
+    let blocks = par_map(&files, |f| {
+        let root = json::parse(&crate::snapshot::read_to_string(f).ok()?).ok()?;
+        let block = root.get("minecraft:block")?;
+        let parts = block.get("components")?;
+        let model = parts.get("minecraft:geometry")?;
+        let model = model
+            .as_str()
+            .or_else(|| model.get("identifier").and_then(Json::as_str))?;
+        let materials = parts.get("minecraft:material_instances")?.as_object()?;
+        let all = materials.get("*")?;
+        let texture = all.get("texture").and_then(Json::as_str)?;
+        // what a state or another part of it shows is not known from here
+        let one = materials.len() == 1 && block.get("permutations").is_none();
+        let opaque = all
+            .get("render_method")
+            .and_then(Json::as_str)
+            .is_none_or(|m| m == "opaque");
+        let name = block
+            .get("description")
+            .and_then(|d| d.get("identifier"))
+            .and_then(Json::as_str)
+            .unwrap_or(model);
+        Some((
+            model.to_string(),
+            texture.to_string(),
+            name.to_string(),
+            one,
+            opaque,
+        ))
+    });
+    for (model, texture, name, one, opaque) in blocks.into_iter().flatten() {
+        // an opaque block shows what is under a transparent pixel
+        if !one || opaque {
+            pairs.open.insert(model.to_ascii_lowercase());
+        }
+        let Some(path) = tiles.get(&texture).and_then(|t| t.first()).filter(|_| one) else {
+            continue;
+        };
+        pairs
+            .known
+            .entry((model, path.clone()))
+            .or_default()
+            .push(name);
+    }
+}
+
+fn pairs_of(rps: &[&Pack], decls: &[ClientEntityDecl], catalog: &VanillaCatalog) -> Pairs {
     let rc_files: Vec<PathBuf> = rps
         .iter()
         .flat_map(|p| discover_render_controllers(&p.root))
@@ -662,6 +849,7 @@ fn stretched(
 
     // (geometry, texture path) -> entities using that pair
     let mut pairs: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    let mut open: HashSet<String> = HashSet::new();
     {
         for decl in decls {
             let find = |map: &BTreeMap<String, String>, name: &str| {
@@ -669,13 +857,30 @@ fn stretched(
                     .find(|(k, _)| k.eq_ignore_ascii_case(name))
                     .map(|(_, v)| v.clone())
             };
+            let all = |open: &mut HashSet<String>| {
+                open.extend(decl.geometry.values().map(|g| g.to_ascii_lowercase()));
+            };
+            if decl.render_controllers.is_empty() {
+                all(&mut open);
+            }
             for rc in &decl.render_controllers {
                 let defs = match rcs.resolve(rc) {
                     Some(id) => rcs.definitions(id),
                     None => catalog.render_controller_defs(rc),
                 };
                 // a flipbook strip under `uv_anim` is tall on purpose
+                if defs.is_empty() || defs.iter().any(|d| d.uv_anim) {
+                    all(&mut open);
+                }
                 for def in defs.iter().filter(|d| !d.uv_anim) {
+                    let direct =
+                        |u: &crate::parser::render_controller::SlotUse| match classify(&u.raw) {
+                            SlotRef::Direct(..) => true,
+                            _ => u.slot == Slot::Material,
+                        };
+                    if !def.uses.iter().all(direct) {
+                        all(&mut open);
+                    }
                     let mut geometry = None;
                     let mut textures = Vec::new();
                     for u in &def.uses {
@@ -691,6 +896,11 @@ fn stretched(
                     }
                     let Some(geometry) = geometry else { continue };
                     for t in textures {
+                        // the shine of what is enchanted goes over the item, scaled
+                        // and moved: it is not painted for its model
+                        if t.to_ascii_lowercase().contains("enchanted_") {
+                            continue;
+                        }
                         pairs
                             .entry((geometry.clone(), t))
                             .or_default()
@@ -701,11 +911,20 @@ fn stretched(
         }
     }
 
-    for ((geometry, texture), mut entities) in pairs {
-        let Some([tw, th]) = canvas(&geometry, models) else {
+    Pairs { known: pairs, open }
+}
+
+fn stretched(
+    models: &Models,
+    pairs: &Pairs,
+    images: &HashMap<String, PathBuf>,
+    report: &mut GraphicsReport,
+) {
+    for ((geometry, texture), entities) in &pairs.known {
+        let Some([tw, th]) = canvas(geometry, models) else {
             continue;
         };
-        let Some(file) = images.get(&asset_stem(&texture)) else {
+        let Some(file) = images.get(&asset_stem(texture)) else {
             continue;
         };
         let Some((iw, ih)) = dimensions(file) else {
@@ -717,18 +936,96 @@ fn stretched(
         report.pairs_checked += 1;
         let declared = tw / th;
         let actual = iw as f64 / ih as f64;
-        if ((actual - declared) / declared).abs() > ASPECT_TOLERANCE {
+        let blank = || matches!(pixels::load(file), Ok(Some(p)) if p.pixels.iter().skip(3).step_by(4).all(|a| *a == 0));
+        if ((actual - declared) / declared).abs() > ASPECT_TOLERANCE && !blank() {
+            let mut entities = entities.clone();
             entities.sort();
             entities.dedup();
+            let Some(model) = models
+                .get(&geometry.to_ascii_lowercase())
+                .and_then(|d| d.first())
+            else {
+                continue;
+            };
             report.issues.push(GraphicsIssue::Stretched {
-                geometry,
-                texture,
+                geometry: geometry.clone(),
+                texture: texture.clone(),
                 declared: [tw, th],
                 image: (iw, ih),
                 entities,
+                model: model.path.clone(),
+                picture: file.clone(),
             });
         }
     }
+}
+
+/// What each model shows with its textures, pixel by pixel. Only models with one
+/// definition, so that it is the one in game.
+fn painted(
+    models: &Models,
+    pairs: &Pairs,
+    images: &HashMap<String, PathBuf>,
+    report: &mut GraphicsReport,
+) {
+    let mut by_model: BTreeMap<String, Vec<(&String, &PathBuf)>> = BTreeMap::new();
+    let mut partly: HashSet<String> = HashSet::new();
+    for (geometry, texture) in pairs.known.keys() {
+        let id = geometry.to_ascii_lowercase();
+        match images.get(&asset_stem(texture)) {
+            Some(file) => by_model.entry(id).or_default().push((texture, file)),
+            // the game's own, which is not read here
+            None => {
+                partly.insert(id);
+            }
+        }
+    }
+    let work: Vec<_> = by_model.into_iter().collect();
+    let found = par_map(&work, |(id, textures)| {
+        let Some([Placed { def, file, path }]) = models.get(id).map(Vec::as_slice) else {
+            return Vec::new();
+        };
+        let pictures: Vec<_> = textures
+            .iter()
+            .map(|(name, file)| (*name, *file, pixels::load(file).ok().flatten()))
+            .collect();
+        let mut out = Vec::new();
+        let fight = pictures
+            .iter()
+            .filter_map(|(name, image, p)| Some((name, image, pixels::fighting(def, p.as_ref()?)?)))
+            .next();
+        if let Some((name, image, fight)) = fight {
+            out.push(GraphicsIssue::FightingFaces {
+                geometry: def.identifier.clone(),
+                file: file.clone(),
+                texture: name.to_string(),
+                pairs: fight.pairs,
+                bone: fight.bone,
+                which: fight.cubes,
+                model: path.clone(),
+                picture: image.to_path_buf(),
+            });
+        }
+        let all: Option<Vec<&crate::codec::png::Rgba>> =
+            pictures.iter().map(|(_, _, p)| p.as_ref()).collect();
+        let Some(all) = all.filter(|_| !pairs.open.contains(id) && !partly.contains(id)) else {
+            return out;
+        };
+        let which = pixels::unpainted(def, &all);
+        if let (false, Some((name, image, _))) = (which.is_empty(), pictures.first()) {
+            out.push(GraphicsIssue::UnpaintedCubes {
+                geometry: def.identifier.clone(),
+                file: file.clone(),
+                texture: name.to_string(),
+                of: def.bones.iter().map(|b| b.cubes.len()).sum(),
+                which,
+                model: path.clone(),
+                picture: image.to_path_buf(),
+            });
+        }
+        out
+    });
+    report.issues.extend(found.into_iter().flatten());
 }
 
 #[cfg(test)]

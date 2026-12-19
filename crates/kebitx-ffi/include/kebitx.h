@@ -106,6 +106,20 @@ char *kebitx_compare(const char *path, const char *before, kebitx_progress progr
  * report lists in "details": ask before. NULL for a target there is not. */
 char *kebitx_build(const char *path, const char *target);
 
+/* Every model and texture of a pack or a world: a report with "world_view" and "gallery", whose
+ * notes are "what\tname\tsize\twhere\tview" (Model or Texture). A report's "gallery" says there are any. */
+char *kebitx_gallery(const char *path, kebitx_progress progress, void *user);
+
+/* Opens a view: the last part of a row of kebitx_gallery, or of a cause of kebitx_report when it has one,
+ * which points out what is wrong. *what is 1 for a model, 2 for an image and 3 for both. NULL if it cannot
+ * be shown. kebitx_view_draw draws it in w by h pixels of 0xRRGGBB, over ground: the model turned by
+ * turn and tilt degrees (turn 180 is its front), or with flat its image, moved by as many pixels. */
+typedef struct kebitx_view kebitx_view;
+kebitx_view *kebitx_view_open(const char *view, int *what);
+void kebitx_view_draw(const kebitx_view *v, int flat, double turn, double tilt, double zoom,
+                      unsigned ground, unsigned *pixels, int w, int h);
+void kebitx_view_close(kebitx_view *v);
+
 /* The language of what is said from now on, for the whole process, by its code:
  * "es", "pt-BR", ... Returns 1, or 0 with nothing changed if there is no such
  * language. English until it is chosen. */

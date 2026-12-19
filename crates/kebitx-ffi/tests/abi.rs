@@ -419,7 +419,7 @@ fn an_analysis_tells_its_steps_and_can_be_cancelled() {
         }
     };
     let whole = run(&mut state);
-    assert_eq!(state.0, 4, "four stages");
+    assert_eq!(state.0, 5, "five stages");
     assert_eq!(string_of(&whole, "kind"), "Bedrock pack");
     assert_eq!(whole.get("cancelled"), None);
 
@@ -634,4 +634,47 @@ fn a_java_world_is_told_apart_and_can_be_read() {
     };
     assert_eq!(read.get("world_view"), Some(&Json::Bool(true)), "{read:?}");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A view opened, drawn and closed as C would; and what is not one, refused.
+#[test]
+fn a_model_is_listed_opened_drawn_and_closed() {
+    use kebitx_ffi::{kebitx_gallery, kebitx_view_close, kebitx_view_draw, kebitx_view_open};
+    let c = CString::new(fixture("world_graphics/rp")).unwrap();
+    // SAFETY: a valid string, and no callback.
+    let list = unsafe { answer(kebitx_gallery(c.as_ptr(), None, std::ptr::null_mut())) };
+    let notes = list.get("notes").and_then(Json::as_array).unwrap();
+    let key = notes
+        .iter()
+        .filter_map(Json::as_str)
+        .find(|n| n.starts_with("Model\tgeometry.ok\t"))
+        .and_then(|n| n.rsplit('\t').next())
+        .unwrap();
+    let (key, mut what) = (CString::new(key).unwrap(), 0);
+    let mut pixels = vec![0x0011_2233u32; 64 * 48];
+    // SAFETY: valid strings; the view is used before it is closed, once, and `pixels` has room.
+    unsafe {
+        let view = kebitx_view_open(key.as_ptr(), &mut what);
+        assert!(!view.is_null());
+        assert_eq!(what & 1, 1, "a model");
+        kebitx_view_draw(
+            view,
+            0,
+            215.0,
+            18.0,
+            1.0,
+            0x0011_2233,
+            pixels.as_mut_ptr(),
+            64,
+            48,
+        );
+        assert!(pixels.iter().any(|p| *p != 0x0011_2233));
+        // nothing to draw on
+        kebitx_view_draw(view, 1, 0.0, 0.0, 1.0, 0, pixels.as_mut_ptr(), 0, -1);
+        kebitx_view_close(view);
+        let none = CString::new("model|nowhere|x||").unwrap();
+        assert!(kebitx_view_open(none.as_ptr(), std::ptr::null_mut()).is_null());
+        assert!(kebitx_view_open(std::ptr::null(), std::ptr::null_mut()).is_null());
+        kebitx_view_close(std::ptr::null_mut());
+    }
 }

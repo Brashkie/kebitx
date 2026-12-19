@@ -50,7 +50,18 @@ pub fn parse_client_entity(source: &str) -> Result<ClientEntityDecl, ParseError>
         .get("minecraft:client_entity")
         .and_then(|c| c.get("description"))
         .ok_or_else(|| ParseError("missing minecraft:client_entity.description".into()))?;
+    Ok(declared(desc))
+}
 
+/// An attachable, what is held or worn: it says the same things as an entity.
+pub fn parse_attachable(source: &str) -> Option<ClientEntityDecl> {
+    let root = json::parse(source).ok()?;
+    root.get("minecraft:attachable")?
+        .get("description")
+        .map(declared)
+}
+
+fn declared(desc: &Json) -> ClientEntityDecl {
     let mut decl = ClientEntityDecl::default();
     if let Some(id) = desc.get("identifier").and_then(Json::as_str) {
         decl.identifier = id.to_string();
@@ -82,5 +93,5 @@ pub fn parse_client_entity(source: &str) -> Result<ClientEntityDecl, ParseError>
             }
         }
     }
-    Ok(decl)
+    decl
 }

@@ -164,7 +164,7 @@ The long-term goal is a tool that goes from **detecting** problems to **diagnosi
 | **Animation & rendering** | Animations, animation controllers, render controllers, materials and Molang: are the references between models, textures and animations coherent? |
 | **Repair & compatibility** | Duplicate identifiers, manifests, `min_engine_version` against the installed game, dependencies between resource and behavior packs, files the game does not merge |
 | **Optimization** | Oversized textures, duplicated assets, redundant geometry, costly animations — with mobile devices as the reference target |
-| **Java → Bedrock migration** | Convert what can be converted, flag what cannot, and produce a task list for what needs rebuilding. Whole worlds stay with Chunker; kebitx checks what it produces |
+| **Java → Bedrock migration** | Convert what can be converted, flag what cannot, and produce a task list for what needs rebuilding. Whole worlds too, both ways: see *Worlds* |
 | **Java Edition (Phase 7, started)** | Analyse Java packs and mods for their own sake: broken models and textures (working today), mod bytecode checked against the installed game, loader dependencies, profiles (JFR, spark) attributed to mods. A runtime of its own with a JIT is research with conditions, not a plan |
 | **Building** | `kebitx build`: filters over a scratch copy, the analysis as a gate, export to the game's development folders or to `.mcpack` / `.mcaddon` |
 | **Worlds (Phase 9, started)** | Read a world with own code (Bedrock and Java), then convert between editions with no other tool, entities included |
@@ -757,7 +757,7 @@ as the specification allows; 41 of Bedrock's own textures needed one or the othe
 the game's PNGs, those 41 included, it gives the same RGBA pixels as javax.imageio, the JDK's
 own decoder.
 
-`cargo test --workspace` shows 347 green (in the pure and the native build) (plus the Zig consumer's own `zig build test`), among them the core's fixture tests, the repair tests, the migration tests and the builder's
+`cargo test --workspace` shows 364 green (in the pure and the native build) (plus the Zig consumer's own `zig build test`), among them the core's fixture tests, the repair tests, the migration tests and the builder's
 end-to-end tests (a real filter program, every export target, the safety rule). Fixture tests use an **empty** vanilla
 catalog, or a fake install built from `fixtures/fake_install`, so their verdict does not
 depend on which Minecraft is installed on the machine. That is also why `horse_pack_broken` is
@@ -916,7 +916,7 @@ template's own dimensions, so a template that has never been there gives them no
 what is above y 127 in the nether, where Bedrock's ends, is counted and not written. Every part is read back with the world
 reader and compared with what was meant. On a Java 26.3 world of 26 million blocks without air: 88.38 %
 proven, 10.08 % resting on less (blocks no Bedrock world showed yet, and rules seen on other blocks),
-1.52 % with a property lost, 103 blocks left as air, in 5 s and none wrong. Converted back to Java, every
+1.52 % with a property lost, 103 blocks left as air, in 3 s and none wrong. Converted back to Java, every
 block came back as the same block, except those the report said were lost. Biomes are the
 template's. The converted terrain opened in Bedrock with no error, as it was in Java.
 
@@ -934,25 +934,32 @@ Bedrock, its animals, a dungeon with its chest and its spawner, and its water we
 
 ## Desktop app
 
-The app is a file for each system, in [DOWNLOADS.md](DOWNLOADS.md); it lives in `apps`. On Windows it is C on Win32, with no toolkit and no
-third-party library: 390 KB, plus the engine. It shows the same findings as `kebitx analyze`, with
+The app is a file for each system, in [DOWNLOADS.md](DOWNLOADS.md); it lives in `apps`. It is C on each system's own APIs, with no toolkit and no
+third-party library: 500 KB on Windows, plus the engine, and 8 MB of memory. The window is the same on all of them. It shows the same findings as `kebitx analyze`, with
 its progress and a Cancel button.
 
 Its first screen lists what it can check on this computer: resource and behavior packs, worlds that
 use packs or have saved data, and the Java mods folder and resource packs. Double-click one. For anything else,
-type or paste a path (with autocomplete), use Windows' own file dialog, which has the game's folders
-in its side bar, or drop a folder on the window. When nothing could be checked, it says so and why:
+type or paste a path (it is completed as you type), choose a folder or a file (on Windows with its own dialog, which
+has the game's folders in its side bar), or drop one on the window. When nothing could be checked, it says so and why:
 it never reads as "OK". That covers a folder that holds no pack, a world with no packs, and a
 behavior pack that names nothing.
 
-What was opened lately comes first on that screen. Each report opens with its verdict in colour and
-tiles that count each kind of finding; a click on a tile narrows the list, and so does the filter. A
-finding's details say what is wrong and, apart, how to fix it. Findings come grouped by what to fix,
+What was opened lately comes first on that screen. Each report opens with its verdict in colour, what can be
+done about it right below, and how many findings there are of each kind; a click on a kind narrows the list, and so
+does the filter. The finding chosen opens beside the list: what is wrong, how to fix it, and what it touches. With
+nothing to list, each thing that can be done is a card that says what it does. Findings come grouped by what to fix,
 what touches most first: thirty entities naming one missing texture are one row, with all thirty in
 its details. The next step stands out: first **Preview repair**, then **Apply repair**. **Copy report**
 puts everything on the clipboard, to paste anywhere, **Show folder** opens it in Explorer, and
 **Package** makes a pack a `.mcpack` and a world a `.mcworld`, one file ready to open in the game, and
 **Inspect world** shows what a world has saved.
+
+**What looks wrong** in models and textures has its own place in the list: UVs outside the image, stretched textures, faces
+that flicker, cubes inside out or with nothing painted, animations that move nothing. Choose one and it is drawn beside
+the list: drag to turn it, wheel to zoom, and what is wrong is in red; **2D** shows its texture and what those cubes
+take of it. **Models and textures** lists everything a pack or a world has, to be looked at the same way. What is drawn
+is the model at rest: an animation may move it in the game.
 
 **Convert** makes a copy of a world for the other edition, as `kebitx convert` does. It asks first, and
 the copy goes straight into the other game's worlds, always in a folder of its own; the world it comes
@@ -974,8 +981,8 @@ Only the buttons that do something now are there, and the one that usually comes
 
 It speaks English, Spanish, Portuguese, French, German, Russian and Chinese, findings included. It
 starts in your system's language, and the choice stays. The window has a dark and a light theme, or
-follows the system's, and every look is drawn on Windows' real controls, so the keyboard and screen
-readers work as anywhere.
+on Windows follows the system's. Everything can be done with the keyboard, and on Windows a screen reader is told of
+every part of the window; on Linux, macOS and Android it is not yet.
 
 The texts live in `crates/kebitx-core/lang`, one file per language, with each line the translation of
 the same line of `en.txt`; a test refuses a file with a line or a value missing. They were written
@@ -984,8 +991,8 @@ without a native review: corrections are welcome. The CLI stays in English.
 The app keeps its language, its theme and what was opened lately in `%APPDATA%\kebitx`.
 
 Keys: Ctrl+O a folder, Ctrl+Shift+O a file, Ctrl+L the path, Ctrl+F the filter, Enter to go, F5 to
-analyse again, Esc to cancel or to clear the filter, Ctrl+C on a row to copy it, Alt+Home for the first
-screen.
+analyse again, Esc to cancel or to clear the filter, Ctrl+C on a row to copy all that is said of it, Tab through the
+buttons, Alt+Home for the first screen.
 
 **On Linux** the app looks and does the same, and comes in the x64 and ARM64 archives: put `kebitx-app` and
 `libkebitx_ffi.so` in one folder and run it. It needs no library but libc: it speaks the X11 protocol
@@ -1021,8 +1028,6 @@ zig build --release=safe     # Zig is the C compiler here
 cp ../../target/release/kebitx_ffi.dll zig-out/bin/
 zig-out/bin/kebitx-app.exe
 ```
-
-macOS and Android come next: see Phase 8 in [ROADMAP.md](ROADMAP.md).
 
 ## Platforms
 
@@ -1177,6 +1182,44 @@ libdeflate is still faster in isolation, but on real commands the difference is 
 | `migrate` on Faithful 32x | 3.21 s | 3.09 s |
 
 That is not worth third-party C on 7 targets, so it was removed.
+
+### A world on every core
+
+The reference world: 172 MB, 33 261 chunks, 1 227 million blocks. On 6 cores (12 threads):
+
+| Command | 2.9.0 | 2.10.0 |
+|---|---|---|
+| `kebitx world` | 8.1 s | **1.6 s** |
+| `kebitx convert`, Bedrock to Java, read back whole | 69.4 s | **11 s** |
+| `kebitx convert`, Java to Bedrock, 983 million blocks, read back whole | 61.6 s | **17.6 s** |
+
+What the time went to, and what was done:
+
+- **One core did it all.** Now blocks of the database are read and uncompressed on every core, and so are the
+  translation and the reading back. Which of two versions of a key counts is still decided in order, and
+  results are put together in order, so every run writes the same world.
+- **The same states, millions of times.** A palette's entry is read once and then known by its bytes.
+- **A hash for every block,** when two states became one in Java. Now an array.
+- **The compressor** writes codes made for each block and looks one byte ahead: the world takes 12 % less.
+
+The chunks written by 2.9.0 and by this, uncompressed with another program, are the same bytes: all 36 121
+of them.
+
+### The language contest
+
+The same work in each language, on the same 17 MB of a real world, one core. MB/s, each result checked:
+
+| | Rust, as it was | Rust, better | C | Zig | Assembly |
+|---|---|---|---|---|---|
+| unpacking blocks, 4 bits | 2 134 | **6 798** | 2 249 | 2 554 | |
+| CRC-32C | 496 | 2 051 | **9 391** | | 9 389 |
+| Adler-32 | 2 715 | 2 785 | **14 982** | 7 328 | |
+
+- **Rust** won the unpacking, with a loop for each width, and that is what runs.
+- **C** won both checksums, with the processor's instructions (`native/c/sums.c`). It is in the optional native
+  kernel: on whole commands it does not show (a world read in 1.5 s without it and 1.6 s with it; a conversion, the
+  same within its noise), so nobody needs a C compiler to build Kebitx.
+- **Assembly** tied with C's intrinsics, which do not have to be written once for each system: it was not kept.
 
 ### Native kernel: PNG unfiltering in Zig
 
@@ -1366,8 +1409,8 @@ grouped in bones. Metrics are about cubes, bones and texture space — not polyg
 **Java → Bedrock.** Textures, models, sounds, recipes and data can often be converted or adapted.
 Code written for Forge or Fabric cannot be converted automatically: its behaviour has to be
 reimplemented. Java shaders have no general Bedrock equivalent. Converting whole *worlds*
-is still a job for tools such as Chunker: Kebitx reads worlds of both editions today, and converting them with
-its own code is the goal of Phase 9.
+is done by Kebitx itself, with its own code and both ways. What it does not prove yet it leaves out and counts: the
+colour of beds and banners, biomes, and the states *Worlds* lists.
 
 ## Contributing
 

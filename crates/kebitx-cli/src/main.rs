@@ -1953,6 +1953,10 @@ fn print_graphics(g: &graphics::GraphicsReport, show_all: bool) {
     println!("    bones hanging from nothing: {};  repeated bone names: {};  inverted cubes: {};  compiled shaders: {}",
              count("PARENT"), count("DUPBONE"), count("INVERT"), count("SHADER"));
     println!(
+        "    faces that flicker: {};  damaged images: {};  flipbooks past their image: {};  cubes with nothing painted: {} (information)",
+        count("FIGHT"), count("DAMAGED"), count("FRAMES"), count("UNPAINT")
+    );
+    println!(
         "    information: empty cubes {}, extreme animation scales {}, Vibrant Visuals packs {}",
         count("EMPTY"),
         count("SCALE"),
@@ -1964,9 +1968,9 @@ fn print_graphics(g: &graphics::GraphicsReport, show_all: bool) {
     for i in issues.iter().take(limit) {
         let tag = graphics_tag(i);
         match i {
-            GraphicsIssue::UvOutside { geometry, file, cubes, worst, bone } =>
+            GraphicsIssue::UvOutside { geometry, file, cubes, worst, bone, .. } =>
                 println!("    {tag:8} {geometry}: {cubes} cube(s) outside, worst {worst:.1} texels (bone '{bone}')  ({file})"),
-            GraphicsIssue::Stretched { geometry, texture, declared, image, entities } =>
+            GraphicsIssue::Stretched { geometry, texture, declared, image, entities, .. } =>
                 println!("    {tag:8} {texture} is {}x{}, {geometry} expects {}:{}  (used by {})",
                          image.0, image.1, declared[0], declared[1], entities.join(", ")),
             GraphicsIssue::AnimationBones { entity, animation, missing } =>
@@ -1975,8 +1979,16 @@ fn print_graphics(g: &graphics::GraphicsReport, show_all: bool) {
                 println!("    {tag:8} {geometry}: bone '{bone}' hangs from '{parent}', which the model does not have  ({file})"),
             GraphicsIssue::DuplicateBones { geometry, file, bones } =>
                 println!("    {tag:8} {geometry}: more than one bone named {}  ({file})", bones.join(", ")),
-            GraphicsIssue::InvertedCubes { geometry, file, cubes, bone } =>
+            GraphicsIssue::InvertedCubes { geometry, file, cubes, bone, .. } =>
                 println!("    {tag:8} {geometry}: {cubes} cube(s) inside out (first in bone '{bone}')  ({file})"),
+            GraphicsIssue::FightingFaces { geometry, file, texture, pairs, bone, .. } =>
+                println!("    {tag:8} {geometry}: {pairs} pair(s) of faces in one plane, with {texture} (first in bone '{bone}')  ({file})"),
+            GraphicsIssue::UnpaintedCubes { geometry, file, texture, of, which, .. } =>
+                println!("    {tag:8} {geometry}: {} of {of} cube(s) with nothing painted in {texture}  ({file})", which.len()),
+            GraphicsIssue::DamagedImage { file, why, .. } =>
+                println!("    {tag:8} {file}: {why}"),
+            GraphicsIssue::FlipbookFrames { texture, there, asked, .. } =>
+                println!("    {tag:8} {texture}: asks for {asked} frames, and has {there}"),
             GraphicsIssue::EmptyCubes { geometry, file, cubes } =>
                 println!("    {tag:8} {geometry}: {cubes} cube(s) of size 0  ({file})"),
             GraphicsIssue::AnimationScale { animation, file, bone, value } =>
@@ -2002,6 +2014,10 @@ fn graphics_tag(i: &GraphicsIssue) -> &'static str {
         GraphicsIssue::BoneParentMissing { .. } => "PARENT",
         GraphicsIssue::DuplicateBones { .. } => "DUPBONE",
         GraphicsIssue::InvertedCubes { .. } => "INVERT",
+        GraphicsIssue::FightingFaces { .. } => "FIGHT",
+        GraphicsIssue::UnpaintedCubes { .. } => "UNPAINT",
+        GraphicsIssue::DamagedImage { .. } => "DAMAGED",
+        GraphicsIssue::FlipbookFrames { .. } => "FRAMES",
         GraphicsIssue::EmptyCubes { .. } => "EMPTY",
         GraphicsIssue::AnimationScale { .. } => "SCALE",
         GraphicsIssue::ShaderNeedsModifiedClient { .. } => "SHADER",

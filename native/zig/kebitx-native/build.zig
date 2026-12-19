@@ -23,6 +23,11 @@ pub fn build(b: *std.Build) void {
     lib.bundle_compiler_rt = true;
     // Rust links static-pie on musl, so every object must be position independent
     lib.root_module.pic = true;
+    // the checksums, in C: Zig is their compiler too
+    lib.addCSourceFile(.{
+        .file = b.path("../../c/sums.c"),
+        .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-sanitize=all" },
+    });
     b.installArtifact(lib);
 
     const tests = b.addTest(.{

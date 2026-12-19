@@ -62,7 +62,7 @@ adb shell input keyevent 4
 says "What do you want to check?"
 read -r width height < <(adb shell wm size | tail -1 | tr -d '\r' | sed 's/.*: //; s/x/ /')
 density=$(adb shell wm density | tail -1 | tr -d '\r' | sed 's/.*: //')
-adb shell input tap $((width / 3)) $((110 * density / 160))
+adb shell input tap $((width / 3)) $((205 * density / 160))
 shot keyboard
 adb shell input text fromthekeyboard
 shot typed

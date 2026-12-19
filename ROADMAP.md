@@ -209,10 +209,7 @@ it migrates mods, resource packs, models and addons.
   manifest UUID), so the result is a regression: 28 packs gone, 123 lost, 0 fixed. With the
   packs put back, `analyze` is identical to the original's, line for line
 
-Converting whole Java worlds stays with Chunker (open source, years of work on block-state
-mapping and the LevelDB format). A converter of our own is a long-term idea only, after this
-phase, as its own crate; the NBT reader already written would carry over (Java uses the same
-format, big-endian).
+Whole worlds were left to Chunker at first. Kebitx converts them itself now, both ways: see Phase 9.
 
 Language split for this phase: Rust analyses the source and orchestrates the output; Zig and C/C++
 join only where a binary format or an existing library makes them clearly better. If Rust can do
@@ -234,6 +231,10 @@ With mobile devices as the reference target.
 - [x] Byte-identical duplicates across packs (the shared-bytes pass of Phase 1)
 - [x] Geometry metrics: cubes and bones per model, the heaviest first (500+ cubes reported):
   `geometry.imperialship`, 1879 cubes in one bone
+- [x] Pixel by pixel: faces that fight for one plane, cubes with nothing painted, damaged images, flipbooks past
+  their image. Measured on the game's own 159 models: no false alarm
+- [x] Seeing it: each model in 3D and its texture, with what is wrong marked, in the app
+- [ ] Models at the pose their animations give them, and Java's models
 - Not done, on purpose: non-power-of-two textures (not a provable problem on today's mobile
   GPUs) and unused alpha channels (needs decoding every image; maybe later, measured first)
 - [x] Regression checks between two versions of a project: `kebitx compare <before> <after>`
@@ -405,6 +406,8 @@ own tools to package an APK.
   - [ ] A native speaker's review of each translation
   - [ ] The reasons inside a repair's preview lines are still in English
   - [x] The Linux window: the same look, languages, filter and buttons as on Windows
+  - [x] One window for every system, Windows too, with its new design
+  - [ ] Screen readers on Linux, macOS and Android: on Windows they are told of every part
   - [x] Finding what to open: a first screen with what can be checked on this computer (from the
     engine, for every system's app), a path box, the system's file dialog, and shortcuts
   - [ ] Linux, on the same core:
@@ -443,7 +446,7 @@ The goal, with no hurry: nobody needs another tool for what can be done with add
 kebitx owns all of it. Same rules as ever: own code, no third-party libraries, and nothing claimed
 that was not proven on real files.
 
-**Worlds, with no converter from anyone else.** Today that means [Chunker](https://github.com/HiveGamesOSS/Chunker),
+**Worlds, with no converter from anyone else.** Kebitx has no code of [Chunker](https://github.com/HiveGamesOSS/Chunker) and never calls it,
 which converts terrain both ways but leaves most entities behind.
 
 - [x] Read a Bedrock world: its LevelDB and Mojang's compression, with the DEFLATE already here
@@ -458,7 +461,12 @@ which converts terrain both ways but leaves most entities behind.
 - [x] Keep what is learned beyond one run: a table that does not need a world at hand
 - [ ] Contrast that table with other worlds: it comes from one
 - [ ] The rest of the states: what no structure holds, and those Java has no equivalent for
-- [ ] The blocks one game splits and the other does not: a double slab, `wool` against `white_wool`
+- [x] The blocks Bedrock splits by a property of Java's, which their names say: double slabs, lit and powered ones
+- [x] Every core: 69 s to 11 s for a world of 1 227 million blocks, the same world written
+- [x] Java to Bedrock on every core: 62 s to 18 s for a world of 983 million blocks, the same world written
+- [ ] States a world itself can prove: a vine needs a block behind it, so which bit is which side can be read
+  from thousands of them
+- [ ] The other blocks one game splits: `wool` against `white_wool`
 - [ ] Which identifier Bedrock writes today: its files keep older keys, so a world must prove it
 - [x] Convert terrain from Bedrock to Java, with a report of what did not convert, read back block by block
 - [x] Write what a world the game saved has: chunks, palettes, `level.dat`, `world_gen_settings.dat`

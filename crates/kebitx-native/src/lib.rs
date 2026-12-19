@@ -33,6 +33,13 @@ mod sys {
             height: usize,
             bpp: usize,
         ) -> c_int;
+        pub fn kebitx_native_adler32(data: *const u8, size: usize, out: *mut u32) -> c_int;
+        pub fn kebitx_native_crc32c(
+            state: u32,
+            data: *const u8,
+            size: usize,
+            out: *mut u32,
+        ) -> c_int;
     }
 
     /// The library this crate was built with is the one it was written for.
@@ -82,6 +89,41 @@ pub fn unfilter(
     #[cfg(not(feature = "native"))]
     {
         let _ = (raw, stride, height, bpp);
+        None
+    }
+}
+
+/// Adler-32 in C, with the processor's vectors. `None`: not built with `native`, or a processor
+/// without them.
+pub fn adler32(data: &[u8]) -> Option<u32> {
+    #[cfg(feature = "native")]
+    {
+        let mut sum = 0;
+        // SAFETY: the pointer and the length are a live slice's, which is only read; `sum` lives
+        // through the call.
+        let done = unsafe { sys::kebitx_native_adler32(data.as_ptr(), data.len(), &mut sum) };
+        (done == 1).then_some(sum)
+    }
+    #[cfg(not(feature = "native"))]
+    {
+        let _ = data;
+        None
+    }
+}
+
+/// CRC-32C in C, with the processor's own instruction, from the state the bytes before left.
+/// `None` as `adler32`.
+pub fn crc32c(state: u32, data: &[u8]) -> Option<u32> {
+    #[cfg(feature = "native")]
+    {
+        let mut sum = 0;
+        // SAFETY: as in `adler32`.
+        let done = unsafe { sys::kebitx_native_crc32c(state, data.as_ptr(), data.len(), &mut sum) };
+        (done == 1).then_some(sum)
+    }
+    #[cfg(not(feature = "native"))]
+    {
+        let _ = (state, data);
         None
     }
 }

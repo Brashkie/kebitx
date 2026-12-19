@@ -172,3 +172,40 @@ fn unfiltering_is_the_same_on_both_paths() {
     assert!(unfilter(&bad, 4, 1, 4).is_err() && unfilter_rust(&bad, 4, 1, 4).is_err());
     assert!(unfilter(&bad, 3, 1, 3).is_err() && unfilter_rust(&bad, 3, 1, 3).is_err());
 }
+
+/// Both checksums, with the native kernel if it is built in, against plain Rust: every length
+/// around the sizes their steps have, from every place in a word.
+#[test]
+fn the_checksums_are_the_same_every_way() {
+    use kebitx_core::codec::{adler32, adler32_rust, crc32c, crc32c_rust};
+    assert_eq!(crc32c(&[b"123456789"]), 0xe306_9283);
+    assert_eq!(crc32c(&[b"1234", b"", b"56789"]), 0xe306_9283);
+    let mut x = 1u32;
+    let data: Vec<u8> = (0..70_000)
+        .map(|i| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            // the highest bytes too, where a sum would overflow first
+            if i % 30_000 < 12_000 {
+                255
+            } else {
+                (x >> 24) as u8
+            }
+        })
+        .collect();
+    let lengths = (0..100).chain([5535, 5536, 5537, 5552, 11_072, 12_000, 69_990]);
+    for n in lengths {
+        for from in 0..9 {
+            let piece = &data[from..from + n];
+            assert_eq!(
+                adler32(piece),
+                adler32_rust(piece),
+                "adler, {n} from {from}"
+            );
+            assert_eq!(
+                crc32c(&[piece]),
+                !crc32c_rust(!0, piece),
+                "crc, {n} from {from}"
+            );
+        }
+    }
+}

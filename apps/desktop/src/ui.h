@@ -1,11 +1,13 @@
-/* The app's window for every system but Windows: what it shows, and what each click and key does,
- * drawn into memory. The system's own file (x11.c) puts the picture on the screen and passes on
+/* The app's window, the same on every system: what it shows, and what each click and key does,
+ * drawn into memory. The system's own file (win32.c, x11.c, mac.c, android.c) puts the picture on the screen and passes on
  * what people do; headless.c does it with no screen, for tests on any system. */
 #ifndef KEBITX_APP_UI_H
 #define KEBITX_APP_UI_H
 
 #include <stddef.h>
 #include <stdint.h>
+
+typedef enum { PICK_FOLDER, PICK_FILE, PICK_SAVE } PickKind;
 
 /* What the window asks of the system. */
 typedef struct {
@@ -29,9 +31,15 @@ typedef struct {
     int touch;                  /* it is used with fingers: one tap opens */
     void (*keyboard)(int up);   /* shows the keyboard on the screen, or takes it away */
     int (*access)(int ask);     /* can files be read? With `ask`, the system is asked to let them */
+    /* for systems with more; all of it may be left out */
+    int (*dark)(void); /* is the system's theme dark? Then following it is one more theme */
+    /* the system's own dialog: 1 and the path in `out`, 0 if nobody chose, -1 if it cannot be shown.
+     * `places` are two folders of the game, or NULL; a file to save has a name and an extension */
+    int (*pick)(PickKind what, const char *title, const char *accept, const char *name, const char *extension, const char *const places[2], char *out, size_t room);
+    int (*whole)(const char *path, char *out, size_t room); /* a path from the root; 0 if it could */
 } System;
 
-enum { KEY_NONE, KEY_ENTER, KEY_ESCAPE, KEY_TAB, KEY_BACK, KEY_DELETE, KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_PAGE_UP, KEY_PAGE_DOWN, KEY_HOME, KEY_END, KEY_F5, KEY_LETTER };
+enum { KEY_NONE, KEY_ENTER, KEY_ESCAPE, KEY_TAB, KEY_BACK, KEY_DELETE, KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_PAGE_UP, KEY_PAGE_DOWN, KEY_HOME, KEY_END, KEY_F5, KEY_LETTER, KEY_FRONT /* to the first screen */ };
 
 typedef enum { FINGER_DOWN, FINGER_MOVE, FINGER_UP, FINGER_LOST } FingerStep;
 
@@ -65,6 +73,10 @@ void ui_draw(uint32_t *pixels, int w, int h);
 /* Each returns whether the window has to be drawn again. `time` is in milliseconds. */
 void ui_mouse_move(int x, int y);
 void ui_mouse_down(int x, int y, uint32_t time);
+/* What was pulled (a selection, the list's bar) is let go. */
+void ui_mouse_up(int x, int y);
+typedef enum { CURSOR_ARROW, CURSOR_HAND, CURSOR_TEXT } UiCursor;
+UiCursor ui_cursor(void);
 void ui_wheel(int x, int y, int steps);
 /* A finger: put down, moved, lifted. A tap is a click; what is dragged scrolls, and goes on a little. */
 void ui_finger(int x, int y, uint32_t time, FingerStep step);
@@ -77,6 +89,23 @@ void ui_text(const char *utf8, size_t bytes);
 void ui_note(void *note);
 /* While it is busy, a few times a second: what moves, moves. */
 void ui_tick(void);
+
+/* What is on the window, in the order of reading, for screen readers. The texts are good until it
+ * changes; using a part is clicking it. */
+typedef enum { PART_TEXT, PART_BUTTON, PART_EDIT, PART_ROW, PART_CHOICE, PART_ANSWER } PartKind;
+typedef struct {
+    PartKind kind;
+    int id, x, y, w, h;
+    const char *name, *more; /* never NULL */
+    int off, chosen, focused;
+} UiPart;
+int ui_parts(UiPart *out, int most);
+void ui_part_use(PartKind kind, int id);
+
+/* For the frame the system draws around it, and for its dialogs. */
+uint32_t ui_edge_color(void);
+int ui_is_dark(void);
+const char *ui_tr(const char *english);
 
 /* Someone closes the window: 1 if it can, 0 if it has to wait (and `ui_closing` then says when). */
 int ui_close(void);
