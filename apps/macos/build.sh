@@ -30,7 +30,7 @@ od -An -v -tu1 "$root/apps/desktop/src/logo96.bgra" | tr -s ' \n' '\n' | sed '/^
 src=$root/apps/desktop/src
 clang -arch arm64 -arch x86_64 -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers \
     -fstack-protector-strong -DLOGO_AS_NUMBERS -I "$work" -I "$src" \
-    "$src/mac.c" "$src/ui.c" "$src/draw.c" "$src/report.c" -o "$app/Contents/MacOS/kebitx-app"
+    "$src/mac.c" "$src/ui.c" "$src/monitor.c" "$src/watch.c" "$src/draw.c" "$src/report.c" -o "$app/Contents/MacOS/kebitx-app"
 
 sed "s/@VERSION@/$version/" Info.plist >"$app/Contents/Info.plist"
 for size in 16 32 128 256 512; do
