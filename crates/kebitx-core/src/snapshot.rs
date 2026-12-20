@@ -8,7 +8,8 @@
 //!
 //! Off by default: the library and the tests always read the disk. The CLI
 //! turns it on for one `analyze`, when nothing changes the files; the builder
-//! never does, because its filters rewrite files between steps.
+//! never does, because its filters rewrite files between steps. The app does the same through
+//! [`Kept`], which ends by itself.
 //!
 //! `read` and `read_to_string` mirror `std::fs`: same results, same errors
 //! (`read_to_string` refuses invalid UTF-8 just like the std one).
@@ -18,14 +19,22 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-type Files = HashMap<PathBuf, Arc<[u8]>>;
+/// What is kept, and how many bytes it is.
+#[derive(Default)]
+struct Files {
+    there: HashMap<PathBuf, Arc<[u8]>>,
+    bytes: usize,
+}
+
+/// No more than this is kept at once: a phone has to hold it too. What does not fit is read again.
+const MOST_BYTES: usize = 96 << 20;
 
 static FILES: Mutex<Option<Files>> = Mutex::new(None);
 
 /// Start keeping file contents (an empty snapshot).
 pub fn enable() {
     if let Ok(mut f) = FILES.lock() {
-        *f = Some(HashMap::new());
+        *f = Some(Files::default());
     }
 }
 
@@ -33,6 +42,22 @@ pub fn enable() {
 pub fn disable() {
     if let Ok(mut f) = FILES.lock() {
         *f = None;
+    }
+}
+
+/// A snapshot for as long as this lives, whatever way its analysis ends.
+pub struct Kept(());
+
+impl Kept {
+    pub fn now() -> Kept {
+        enable();
+        Kept(())
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        disable();
     }
 }
 
@@ -47,7 +72,7 @@ pub fn read(path: impl AsRef<Path>) -> io::Result<Arc<[u8]>> {
                     .map(Arc::from);
             }
             Some(files) => {
-                if let Some(bytes) = files.get(path) {
+                if let Some(bytes) = files.there.get(path) {
                     return Ok(bytes.clone());
                 }
             }
@@ -60,9 +85,15 @@ pub fn read(path: impl AsRef<Path>) -> io::Result<Arc<[u8]>> {
     )?);
     if let Ok(mut guard) = FILES.lock() {
         if let Some(files) = guard.as_mut() {
-            files
-                .entry(path.to_path_buf())
-                .or_insert_with(|| bytes.clone());
+            let fits = files.bytes + bytes.len() <= MOST_BYTES;
+            if fits
+                && files
+                    .there
+                    .insert(path.to_path_buf(), bytes.clone())
+                    .is_none()
+            {
+                files.bytes += bytes.len();
+            }
         }
     }
     Ok(bytes)

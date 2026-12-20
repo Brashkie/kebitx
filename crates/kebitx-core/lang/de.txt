@@ -284,7 +284,6 @@ Blöcke: {0} % bewiesen, {1} % mit weniger Belegen, {2} % verlieren ein Detail, 
 Entitys: {0} umgewandelt, {1} verloren
 Truhen, Schilder und Ähnliches: {0} umgewandelt, {1} verloren
 Alles Geschriebene wurde erneut gelesen und ist wie beabsichtigt.
-Biome werden nicht umgewandelt.
 Wenn das Spiel offen ist, schließe und öffne es erneut, um die neue Welt zu sehen.
 Das Geschriebene ließ sich nicht wie erwartet lesen und wurde daher nicht behalten.
 Erstelle in Bedrock eine neue Welt, betritt sie einmal und verlasse sie. Versuche es dann erneut: Die Umwandlung braucht als Ausgangspunkt eine vom Spiel erstellte Welt.
@@ -462,7 +461,6 @@ Sieht falsch aus
 1 Sache sieht falsch aus
 {0} Dinge sehen falsch aus
 Zeigt jedes Modell in 3D und jede Textur, Pixel für Pixel.
-Ziehen zum Drehen, Mausrad zum Zoomen
 Modelle und Texturen konnten nicht aufgelistet werden
 Gezeigt mit der einzigen gleichnamigen Textur
 Abspielen
@@ -540,3 +538,62 @@ Anschwellen
 Schwimmen
 Waagerechte Größe
 Senkrechte Größe
+Ziehen: drehen. Rad drücken und ziehen: verschieben. Rad: Zoom
+Ziehen zum Verschieben, Rad zum Zoomen
+Ein Finger dreht, zwei verschieben und vergrößern
+Vorher
+Repariert
+Dies reparieren
+{0} bearbeiten. {1} ({2})
+{0}: von den Flächen im Konflikt kommt die kleinere 0.01 nach vorn
+{0}: seine Flächen enden, wo das Bild endet
+{0}: seine umgestülpten Würfel, richtig herum
+{0}: nennt die Größe seines Bildes, {1} × {2}
+{0}: nur die {1} Einzelbilder, die sein Bild hat
+{0}: {1} × {2}, mehr zeigt das Spiel nicht
+{0}: dasselbe Bild, als PNG, wie sein Name sagt
+{0}: stattdessen {1}, das Material des Spiels, das zu seinem Bild passt
+Hier reparierbar: {0}
+die Entität ist unsichtbar; füge ihre Client-Entität mit derselben Kennung zum Ressourcenpaket hinzu
+der Gegenstand hat kein Symbol; füge {0} in textures/item_texture.json des Ressourcenpakets hinzu oder korrigiere den Namen
+der Block zeigt die fehlende Textur; füge {0} in textures/terrain_texture.json des Ressourcenpakets hinzu oder korrigiere den Namen
+der Block hat keine Form; füge dem Ressourcenpaket ein Modell hinzu, das {0} definiert, oder korrigiere den Namen
+der Block zeigt die fehlende Textur; gib ihm minecraft:material_instances oder einen Eintrag in blocks.json des Ressourcenpakets
+es zeichnet eine Entität, die das Verhaltenspaket nicht definiert: Es bewirkt nichts; definiere sie oder entferne die Datei
+das Spiel verbindet sie nicht; aktualisiere das andere Paket oder senke die Version in dependencies
+{0}: kein Ressourcenpaket zeichnet diese Entität
+{0}: sein Symbol {1} ist in keinem Ressourcenpaket
+{0}: seine Textur {1} ist in keinem Ressourcenpaket
+{0}: sein Modell {1} ist in keinem Ressourcenpaket
+{0}: nichts sagt, wie dieser Block aussieht
+{0}: gezeichnet, aber kein Verhaltenspaket definiert sie
+{0}: es verlangt eine neuere Version eines anderen Pakets ({1})
+Zusammen geprüft mit: {0}
+Verbindungen zwischen Paketen: {0}
+Nicht verbunden: {0}
+Benötigte Pakete, die hier fehlen: {0}
+Biome: {0} Chunks konvertiert, {1} mit einem unbekannten
+niemand sieht sie, was Absicht sein kann; wenn nicht, füge ihre Client-Entität zum Ressourcenpaket hinzu
+Leistung
+Wird gemessen...
+Es ist noch Luft
+Der Prozessor ist am Limit
+Der Arbeitsspeicher ist fast voll
+Schließe, was du nicht brauchst: Ohne freien Speicher wird alles langsam.
+Minecraft ist nicht offen. Sobald du es öffnest, erscheint hier, was es braucht.
+Minecraft nutzt {0} des Prozessors und {1} Speicher.
+Auf einem Handy sieht eine App nur, was sie selbst braucht.
+Was dieser Computer, Minecraft und Kebitx gerade nutzen.
+Prozessor
+Speicher
+Max. Speicher
+Grafik
+Festplatte
+Offen seit
+Dieser Computer
+{0} von {1}
+jetzt
+vor {0} Min.
+vor {0} Std.
+vor {0} Tagen
+vor {0} Monaten

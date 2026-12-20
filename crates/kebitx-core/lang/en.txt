@@ -284,7 +284,6 @@ Blocks: {0} % proven, {1} % on less evidence, {2} % with a detail lost, {3} left
 Entities: {0} converted, {1} lost
 Chests, signs and the like: {0} converted, {1} lost
 Everything written was read back and is as it was meant.
-Biomes are not converted.
 If the game is open, close it and open it again to see the new world.
 What was written did not read back as it should, so it was not kept.
 Create a new world in Bedrock, enter it once and leave. Then try again: the conversion needs one made by the game to start from.
@@ -462,7 +461,6 @@ Looks wrong
 1 thing that looks wrong
 {0} things that look wrong
 Shows each model in 3D and each texture, pixel by pixel.
-Drag to turn it, wheel to zoom
 Could not list the models and textures
 Shown with the only texture of the same name
 Play
@@ -540,3 +538,62 @@ Swell amount
 Swim amount
 Horizontal scale amount
 Vertical scale amount
+Drag: turn. Press the wheel and drag: move. Wheel: zoom
+Drag to move it, wheel to zoom
+One finger turns it, two move it and bring it nearer
+Before
+Repaired
+Repair this
+Edit {0}. {1} ({2})
+{0}: of the faces that fight, the smaller goes 0.01 in front
+{0}: its faces end where the image does
+{0}: its inverted cubes, the right way round
+{0}: says the size its image has, {1} × {2}
+{0}: only the {1} frames its image has
+{0}: {1} × {2}, all the game shows of it
+{0}: the same image, as the PNG its name says
+{0}: {1} instead, the game's material that suits its image
+Can be repaired here: {0}
+the entity is invisible; add its client entity, with the same identifier, to the resource pack
+the item has no icon; add {0} to textures/item_texture.json of the resource pack, or correct the name
+the block shows the missing texture; add {0} to textures/terrain_texture.json of the resource pack, or correct the name
+the block has no shape; add a model that defines {0} to the resource pack, or correct the name
+the block shows the missing texture; give it minecraft:material_instances, or an entry in blocks.json of the resource pack
+it draws an entity that the behavior pack does not define: it does nothing; define it, or remove the file
+the game does not join them; update the other pack, or lower the version in dependencies
+{0}: no resource pack draws this entity
+{0}: its icon {1} is in no resource pack
+{0}: its texture {1} is in no resource pack
+{0}: its model {1} is in no resource pack
+{0}: nothing says how this block looks
+{0}: drawn, but no behavior pack defines it
+{0}: it asks for a newer version of another pack ({1})
+Checked together with: {0}
+Joined between packs: {0}
+Not joined: {0}
+Packs it needs that are not here: {0}
+Biomes: {0} chunks converted, {1} with one that is not known
+nobody sees it, which may be on purpose; if not, add its client entity to the resource pack
+Performance
+Measuring...
+There is room to spare
+The processor is at its limit
+Memory is almost full
+Close what you do not need: with no memory left, everything slows down.
+Minecraft is not open. When you open it, what it uses appears here by itself.
+Minecraft uses {0} of the processor and {1} of memory.
+On a phone, an app can only see what it uses itself.
+What this computer, Minecraft and Kebitx are using right now.
+Processor
+Memory
+Most memory
+Graphics
+Disk
+Open for
+This computer
+{0} of {1}
+now
+{0} min ago
+{0} h ago
+{0} days ago
+{0} months ago

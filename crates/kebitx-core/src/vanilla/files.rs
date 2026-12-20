@@ -13,6 +13,8 @@ use super::brarchive::{self, Brarchive};
 use crate::par::par_map;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// The layer folders of `data/resource_packs`: bases first, then `vanilla`,
 /// then by version.
@@ -62,9 +64,55 @@ pub fn ordered_layers_in(install: &Path, kind: PackKind) -> Vec<PathBuf> {
     layers
 }
 
+/// Where files are, and their place in the pack: the file's, or the folder the bundle stands for.
 enum Source {
-    Loose { layer: PathBuf, file: PathBuf },
-    Bundle { layer: PathBuf, bundle: PathBuf },
+    Loose { file: PathBuf, rel: String },
+    Bundle { bundle: PathBuf, folder: String },
+}
+
+/// How long a list of the game's files is good for. What is asked of the game is asked in one go,
+/// question after question, and going through its folders for each was most of the time.
+const LISTED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
+
+type Listed = (Instant, PathBuf, PackKind, Arc<Vec<Source>>);
+static LISTED: Mutex<Vec<Listed>> = Mutex::new(Vec::new());
+
+/// Every source of one stack, older layers first.
+fn sources(install: &Path, kind: PackKind) -> Arc<Vec<Source>> {
+    // held while listing: whoever asks for the same meanwhile waits for it
+    let mut listed = LISTED.lock().unwrap_or_else(|e| e.into_inner());
+    listed.retain(|(at, ..)| at.elapsed() < LISTED_FOR);
+    if let Some((.., all)) = listed
+        .iter()
+        .find(|(_, of, what, _)| of == install && *what == kind)
+    {
+        return Arc::clone(all);
+    }
+    let all: Vec<Source> = par_map(&ordered_layers_in(install, kind), |layer| {
+        let loose = super::catalog::loose_files(layer).into_iter().map(|file| {
+            let rel = file
+                .strip_prefix(layer)
+                .map(|r| r.to_string_lossy().replace('\\', "/").to_ascii_lowercase())
+                .unwrap_or_default();
+            Source::Loose { file, rel }
+        });
+        let bundles = brarchive::bundles(layer).into_iter().map(|bundle| {
+            let folder = brarchive::folder_of(layer, &bundle);
+            Source::Bundle { bundle, folder }
+        });
+        loose.chain(bundles).collect::<Vec<_>>()
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    let all = Arc::new(all);
+    listed.push((
+        Instant::now(),
+        install.to_path_buf(),
+        kind,
+        Arc::clone(&all),
+    ));
+    all
 }
 
 /// `f` applied to every game file whose pack-relative, lowercased path
@@ -145,40 +193,21 @@ fn in_order<T: Send>(
     wanted: impl Fn(&str) -> bool + Sync,
     f: impl Fn(&str, &[u8]) -> Option<T> + Sync,
 ) -> Vec<(String, T)> {
-    let mut sources = Vec::new();
-    for layer in ordered_layers_in(install, kind) {
-        for file in super::catalog::loose_files(&layer) {
-            sources.push(Source::Loose {
-                layer: layer.clone(),
-                file,
-            });
-        }
-        for bundle in brarchive::bundles(&layer) {
-            sources.push(Source::Bundle {
-                layer: layer.clone(),
-                bundle,
-            });
-        }
-    }
+    let sources = sources(install, kind);
     // 1. the wanted files' bytes, source by source (reading is quick)
     let read = par_map(&sources, |s| {
         let mut out: Vec<(String, Vec<u8>)> = Vec::new();
         match s {
-            Source::Loose { layer, file } => {
-                let rel = file
-                    .strip_prefix(layer)
-                    .map(|r| r.to_string_lossy().replace('\\', "/").to_ascii_lowercase())
-                    .unwrap_or_default();
-                if wanted(&rel) {
+            Source::Loose { file, rel } => {
+                if wanted(rel) {
                     if let Ok(bytes) =
                         crate::filesystem::read_limited(file, crate::filesystem::MAX_ASSET_BYTES)
                     {
-                        out.push((rel, bytes));
+                        out.push((rel.clone(), bytes));
                     }
                 }
             }
-            Source::Bundle { layer, bundle } => {
-                let folder = brarchive::folder_of(layer, bundle);
+            Source::Bundle { bundle, folder } => {
                 let Ok(archive) = Brarchive::open(bundle) else {
                     return out;
                 };

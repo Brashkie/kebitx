@@ -138,7 +138,7 @@ verdict that needs the game says so instead of guessing.
 | `kebitx analyze <pack or world> [--all] [--timings]` | Resolves every reference and checks compatibility, graphics, unused and duplicate content | 0 clean, 1 problems |
 | `kebitx analyze <Java pack or mod: folder, .jar, .zip> [--all] [--game <version>]` | Java Edition: assets, and a mod's code and Mixins, checked against the installed game | 0 clean, 1 problems |
 | `kebitx analyze <mods folder> [--all] [--game <version>]` | Every mod of the folder against the game and each other, and what the loader refuses (duplicates, dependencies, versions, `breaks`) | 0 clean, 1 problems |
-| `kebitx repair <world> [--fix case,unused] [--apply]` | Safe repairs: preview, backup, surgical edits, second analysis, automatic rollback | 0 done, 1 rolled back |
+| `kebitx repair <pack or world> [--fix case,looks,unused] [--apply]` | Safe repairs: preview, backup, surgical edits, second analysis, automatic rollback | 0 done, 1 rolled back |
 | `kebitx repair <mods folder> [--fix duplicates,incompatible] [--apply]` | Java: takes duplicate or incompatible mods out of the folder, verified the same way | 0 done, 1 rolled back |
 | `kebitx repair --undo <backup>` | Puts a backup back (Bedrock or Java) | |
 | `kebitx compare <before> <after> [--all]` | What is new, fixed, lost or removed between two versions | 0 OK, 1 regression |
@@ -529,8 +529,24 @@ any world, once its packs are put back.
 kebitx repair <world>                         # preview: lists every change, writes nothing
 kebitx repair <world> --apply                 # case fixes (the default repair)
 kebitx repair <world> --fix case,unused --apply
+kebitx repair <pack> --fix looks              # what is seen wrong: models and images
 kebitx repair --undo "<world>.kebitx-backups/<id>"
 ```
+
+`looks` repairs what is seen, and only where it is sure. Each one is worked out in memory and the check that
+found the defect goes over the result: it is offered if it finds it no more.
+
+| What is wrong | What is done |
+|---|---|
+| faces in one plane that flicker | the smaller goes 0.01 in front, with `inflate`: it is the one that would not be seen |
+| faces that show what is past their image | they end where it does; not if half of one or more is outside |
+| a stretched texture | the model says the size its image has, if all its faces are inside it |
+| a cube inside out | the same box, its size written forwards. One backwards on its three axes is an outline, and no defect |
+| a flipbook that asks for frames that are not there | those frames are taken out |
+| a material nobody has | the game's own that draws what the image has: nothing seen through, holes, or glass |
+| an icon of more than 256 pixels, an image that is not the PNG its name says | written again as one |
+
+Comments, order and every byte that is not the value itself stay as they were.
 
 A repair writes nothing without `--apply`. Then it backs up every file it will touch (next to
 the world, never inside it), replaces exact quoted literals in place — files are never
@@ -757,7 +773,7 @@ as the specification allows; 41 of Bedrock's own textures needed one or the othe
 the game's PNGs, those 41 included, it gives the same RGBA pixels as javax.imageio, the JDK's
 own decoder.
 
-`cargo test --workspace` shows 385 green (in the pure and the native build) (plus the Zig consumer's own `zig build test`), among them the core's fixture tests, the repair tests, the migration tests and the builder's
+`cargo test --workspace` shows 405 green (in the pure and the native build) (plus the Zig consumer's own `zig build test`), among them the core's fixture tests, the repair tests, the migration tests and the builder's
 end-to-end tests (a real filter program, every export target, the safety rule). Fixture tests use an **empty** vanilla
 catalog, or a fake install built from `fixtures/fake_install`, so their verdict does not
 depend on which Minecraft is installed on the machine. That is also why `horse_pack_broken` is
@@ -890,12 +906,29 @@ Double chests are joined: Bedrock keeps where a chest's other half is, Java whic
 or `right`. Which is which comes from the game's own structures, where every double chest has its
 `right` half one quarter turn clockwise from where its `left` one faces. A half is joined only together
 with the other, and one whose other half cannot be joined stays single and is counted. On one world,
-2 014 halves were joined, and each was found beside its other half when the result was read back. Biomes are not converted: all plains. Biomes wait for a source: Bedrock saves them as numbers, and nothing the game
-ships says which number is which biome. Reading
+2 014 halves were joined, and each was found beside its other half when the result was read back.
+
+**Biomes.** Bedrock saves them as numbers, and nothing either game ships says which is which. The games themselves do: since 1.18 both
+make the same biomes of the same seed. Java's own function was asked what there is at 748 040 places of a Bedrock world, with
+its seed, and each number was one name: 37 `badlands` 4 510 times of 4 510, 182 `jagged_peaks` 4 774 of 4 776. The nether is not the
+same in both, and there each number was told by its own blocks: 179 has 211 024 of its 219 132 blocks from the `crimson_forest`. The
+60 are in the learned table, each with how it was found and how many agreed.
+
+**What numbers mean.** Many of Bedrock's states are numbers no file explains. What is around a block does: `vine_direction_bits=1`
+has a wall to the south 98.9 times of a hundred, and to the other sides 12 to 24. Counted so in nine places of a world, the table has
+what they mean for vines, lichen, rails, trapdoors, doors, beds, cocoa, corals, buttons, torches, dripstone, stems, huge mushrooms,
+and water that flows; and what an order or the words of both sides say, for snow, crops and the corners of stairs (`meant.rs`). They
+count as resting on less than what the game itself converted. On a world of 1 227 million blocks, 22 608 still lose a
+detail and 348 have no pair; taken to Java and back, 99.98 % of 108 million blocks compared were the same to the last state.
+
+A door is two blocks, and Bedrock keeps half of it in each: where it looks in the lower, its hinges in the upper. Java keeps all in
+both, so they are joined. A bed's colour goes from its block entity to its name.
+
+Reading
 it back proves the file says what was meant, not that the game agrees. Its chunks, palettes and `level.dat`
 follow a world the game saved, field by field, and a converted world of 1213 million blocks opened in
 Java 26.3 and could be played. In it, what was missing is what the report says: villagers (entities),
-beds (their colour is in a block entity), walls with their sides lost, and trapdoors facing their default.
+beds, walls with their sides lost, and trapdoors facing their default, all of which are converted since.
 
 `kebitx convert <Java world> --to <new folder> --template <Bedrock world>` goes the other way. A Bedrock
 world keeps more than its blocks, and part of it cannot be worked out: its `level.dat`, a dictionary
@@ -917,8 +950,7 @@ what is above y 127 in the nether, where Bedrock's ends, is counted and not writ
 reader and compared with what was meant. On a Java 26.3 world of 26 million blocks without air: 88.38 %
 proven, 10.08 % resting on less (blocks no Bedrock world showed yet, and rules seen on other blocks),
 1.52 % with a property lost, 103 blocks left as air, in 3 s and none wrong. Converted back to Java, every
-block came back as the same block, except those the report said were lost. Biomes are the
-template's. The converted terrain opened in Bedrock with no error, as it was in Java.
+block came back as the same block, except those the report said were lost. The converted terrain opened in Bedrock with no error, as it was in Java.
 
 What blocks hold and entities go to Bedrock as Bedrock worlds save them. The learned table keeps which
 block entity each block carries, the fields it always has, and which parts of its definition each kind of
@@ -945,7 +977,7 @@ has the game's folders in its side bar), or drop one on the window. When nothing
 it never reads as "OK". That covers a folder that holds no pack, a world with no packs, and a
 behavior pack that names nothing.
 
-What was opened lately comes first on that screen. Each report opens with its verdict in colour, what can be
+What was opened lately comes first on that screen, and worlds from the last one played. Each report opens with its verdict in colour, what can be
 done about it right below, and how many findings there are of each kind; a click on a kind narrows the list, and so
 does the filter. The finding chosen opens beside the list: what is wrong, how to fix it, and what it touches. With
 nothing to list, each thing that can be done is a card that says what it does. Findings come grouped by what to fix,
@@ -977,6 +1009,13 @@ ones in your language and the rest in English.
 was fixed, and what was added or removed. **Build** is for a folder with `kebitx.json` (see
 [Building an add-on](#building-an-add-on)): it checks the add-on and puts it in the game, or in a file to
 share. If the project runs programs of its own, they are shown first, and it asks.
+
+**Performance** shows what the processor and the memory are doing: the whole computer's, Minecraft's and Kebitx's own. Open
+Minecraft and it appears by itself, Bedrock or Java. The lines go back two minutes, ten or an hour, so one can play and look
+at it afterwards; with the pointer on them, they say what each took at that moment. Under them, a table: processor, memory, the
+most memory it has had, graphics, disk, and how long it has been open. The percentage is of the whole processor, with all its
+cores. It is read from the system once a second, only while it is looked at, and nothing of it is kept on disk or sent. The
+graphics card is Windows' alone; on a phone the system lets an app see only itself.
 
 Only the buttons that do something now are there, and the one that usually comes next is first, in colour.
 
@@ -1015,7 +1054,10 @@ emulators of Android 7, 11 and 14; nobody has told of it on a phone yet.
 read from a copy in Kebitx's own cache, which goes away after two weeks: the file itself is never written to. After
 a repair, **Package...** makes a new file of the repaired copy.
 
-It repairs with the same rules as the CLI, with the safe fixes only (wrong case in a Bedrock pack or
+Each finding with a sure repair has a wrench: **Before** and **Repaired** show it in 3D from the same place, and **Repair
+this** plans that one alone. The wheel pressed, or the right button, moves the model; on a phone, two fingers do.
+
+It repairs with the same rules as the CLI, with the safe fixes only (wrong case and what is seen wrong in a Bedrock pack or
 world, duplicate jars in a mods folder): a preview that writes nothing, a backup, a second analysis
 that decides, and an undo. It applies only what the preview showed: if the folder changed since,
 it refuses and asks for a new preview.
@@ -1188,11 +1230,14 @@ That is not worth third-party C on 7 targets, so it was removed.
 
 The reference world: 172 MB, 33 261 chunks, 1 227 million blocks. On 6 cores (12 threads):
 
-| Command | 2.9.0 | 2.10.0 |
-|---|---|---|
-| `kebitx world` | 8.1 s | **1.6 s** |
-| `kebitx convert`, Bedrock to Java, read back whole | 69.4 s | **11 s** |
-| `kebitx convert`, Java to Bedrock, 983 million blocks, read back whole | 61.6 s | **17.6 s** |
+| Command | 2.9.0 | 2.10.0 | 2.12.0 |
+|---|---|---|---|
+| `kebitx world` | 8.1 s | 1.6 s | 1.6 s, 200 MB |
+| `kebitx convert`, Bedrock to Java, read back whole | 69.4 s | 11 s | **5.8 s**, 420 MB |
+| `kebitx convert`, Java to Bedrock, read back whole | 61.6 s | 17.6 s | **15.6 s**, 680 MB |
+
+Conversions do more in each version: 2.12.0 has biomes, and what millions of numbers mean, that the others left out. With
+all that, and before what follows, it took 21 s and 1 273 MB to Java, and 23 s and 1 757 MB to Bedrock.
 
 What the time went to, and what was done:
 
@@ -1203,7 +1248,21 @@ What the time went to, and what was done:
 - **A hash for every block,** when two states became one in Java. Now an array.
 - **The compressor** writes codes made for each block and looks one byte ahead: the world takes 12 % less.
 
-The chunks written by 2.9.0 and by this, uncompressed with another program, are the same bytes: all 36 121
+And in 2.12.0:
+
+- **A chunk is bytes, from one game to the other.** Java's NBT was made as a tree of small pieces, and then written: over a
+  third of the time went to asking for memory. Now it is read where it is, and written field by field.
+- **Sixteen blocks at a time.** The numbers of a section are kept in as few bits as they need, and moved to those Java wants
+  by halves, eight and eight, four and four: four steps of arithmetic, and not sixteen turns of a loop.
+- **What is asked of a block is asked of its kind.** A section has 4 096 blocks and some ten kinds: each kind is translated,
+  compared and counted once.
+- **A world in eight parts.** A key of Bedrock's begins with the lowest byte of its chunk's x: bands of 32 chunks are together
+  in the database, and are whole regions in Java. Each is read, written and let go: the memory is a band's, and not the world's.
+- **What waits, waits packed.** To Bedrock the whole world has to be sorted before it is written: compressed, it takes a fifth.
+- **The compressor** looks first at the end of a match, where a longer one would show, and keeps its tables from one
+  chunk to the next: 165 MB/s a core, from some 55.
+
+The chunks written by 2.9.0 and by 2.10.0, uncompressed with another program, are the same bytes: all 36 121
 of them.
 
 ### The language contest
@@ -1221,6 +1280,10 @@ The same work in each language, on the same 17 MB of a real world, one core. MB/
   kernel: on whole commands it does not show (a world read in 1.5 s without it and 1.6 s with it; a conversion, the
   same within its noise), so nobody needs a C compiler to build Kebitx.
 - **Assembly** tied with C's intrinsics, which do not have to be written once for each system: it was not kept.
+- **The compressor's search, again in C,** with SSE2 and with AVX2: the vectors gained nothing (254 MB/s for that part, and
+  265 without them: matches are short). What C had over Rust was bounds checks, and tables of a fixed size took most of them
+  away: 145 to 165 MB/s in all, with no `unsafe`. C was not kept.
+- **The whole program optimised at once (LTO)** gained 2 %, within the noise: not kept either.
 
 ### Native kernel: PNG unfiltering in Zig
 
@@ -1411,7 +1474,7 @@ grouped in bones. Metrics are about cubes, bones and texture space — not polyg
 Code written for Forge or Fabric cannot be converted automatically: its behaviour has to be
 reimplemented. Java shaders have no general Bedrock equivalent. Converting whole *worlds*
 is done by Kebitx itself, with its own code and both ways. What it does not prove yet it leaves out and counts: the
-colour of beds and banners, biomes, and the states *Worlds* lists.
+colour of banners, and the states *Worlds* lists.
 
 ## Contributing
 

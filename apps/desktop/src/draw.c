@@ -118,6 +118,8 @@ static void stroke(Canvas *c, float x0, float y0, float x1, float y1, float widt
     }
 }
 
+void line_draw(Canvas *c, float x0, float y0, float x1, float y1, float width, uint32_t color) { stroke(c, x0, y0, x1, y1, width, color); }
+
 static void ring(Canvas *c, float cx, float cy, float rx, float ry, float from, float to, float width, uint32_t color) {
     int steps = 28;
     float x0 = cx + rx * cosf(from), y0 = cy + ry * sinf(from);
@@ -207,6 +209,11 @@ void icon_draw(Canvas *c, Icon icon, int x, int y, int size, uint32_t color) {
         stroke(c, cx, cy - unit, cx, cy + 6 * unit, width, color);
         stroke(c, cx, cy - 6.2f * unit, cx, cy - 6 * unit, width * 1.2f, color);
         break;
+    case ICON_PULSE: {
+        static const float at[][2] = {{-13, 1}, {-7, 1}, {-3, -9}, {3, 9}, {7, 1}, {13, 1}};
+        for (int i = 0; i < 5; i++) stroke(c, cx + at[i][0] * unit, cy + at[i][1] * unit, cx + at[i + 1][0] * unit, cy + at[i + 1][1] * unit, width, color);
+        break;
+    }
     case ICON_CLOCK:
         ring(c, cx, cy, 12 * unit, 12 * unit, 0, turn, width, color);
         stroke(c, cx, cy - 7 * unit, cx, cy, width, color);

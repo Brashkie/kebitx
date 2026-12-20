@@ -15,12 +15,16 @@
 //! [`for_each_section`] says where each block is, for those saved since 1.18.
 
 use crate::bedrock::{counted_state, Bounds, Dimension, World};
+use crate::biomes::{read_java, Biomes};
 use kebitx_core::codec::inflate::{gunzip, zlib_decompress};
 use kebitx_core::filesystem::{all_files, read_limited};
 use kebitx_core::nbt::{read_compound_big, Nbt};
+use kebitx_core::nbt_raw::Raw;
 use kebitx_core::par::{par_map, threads};
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const SECTOR: usize = 4096;
 const CHUNKS_IN_REGION: usize = 1024;
@@ -589,97 +593,123 @@ pub fn inspect(
 }
 
 /// The palette entry of each block of a section: `y * 256 + z * 16 + x`. `None` is damage.
-fn section_indices(entries: usize, data: Option<&Nbt>) -> Option<Vec<u16>> {
-    let longs: &[i64] = match data {
-        Some(Nbt::LongArray(longs)) => longs,
-        Some(_) => return None,
-        None if entries == 1 => return Some(vec![0; SECTION_BLOCKS]),
-        None => return None,
-    };
-    let bits = (usize::BITS - entries.checked_sub(1)?.leading_zeros()).max(4) as usize;
-    if bits > 16 {
-        return None;
+/// A section as it lies in its chunk's bytes: what each block is, and no more until it is asked.
+pub struct Section<'a> {
+    /// Its blocks and their states, as `World::block_states` says them.
+    pub palette: &'a [Arc<str>],
+    data: &'a [[u8; 8]],
+    bits: usize,
+}
+
+impl<'a> Section<'a> {
+    /// `None` if there is not a number for each block.
+    fn new(palette: &'a [Arc<str>], data: Option<&'a [[u8; 8]]>) -> Option<Section<'a>> {
+        let Some(data) = data else {
+            // nothing but one block
+            return (palette.len() == 1).then_some(Section {
+                palette,
+                data: &[],
+                bits: 0,
+            });
+        };
+        let bits = (usize::BITS - palette.len().checked_sub(1)?.leading_zeros()).max(4) as usize;
+        let right = bits <= 16 && data.len() == SECTION_BLOCKS.div_ceil(64 / bits);
+        right.then_some(Section {
+            palette,
+            data,
+            bits,
+        })
     }
-    let per_long = 64 / bits;
-    if longs.len() != SECTION_BLOCKS.div_ceil(per_long) {
-        return None;
+
+    /// The packed numbers, as they are written; none when all of it is one block.
+    pub fn longs(&self) -> &'a [[u8; 8]] {
+        self.data
     }
-    let mask = (1u64 << bits) - 1;
-    let mut out = Vec::with_capacity(SECTION_BLOCKS);
-    for &long in longs {
-        let mut word = long as u64;
-        for _ in 0..per_long.min(SECTION_BLOCKS - out.len()) {
-            let index = (word & mask) as usize;
-            if index >= entries {
-                return None;
-            }
-            out.push(index as u16);
-            word >>= bits;
+
+    /// The place in the palette of each block, by `y * 256 + z * 16 + x`, in `out`. False, if one
+    /// is not there.
+    pub fn indices(&self, out: &mut Vec<u16>) -> bool {
+        out.clear();
+        if self.bits == 0 {
+            out.resize(SECTION_BLOCKS, 0);
+            return true;
         }
+        out.resize(SECTION_BLOCKS, 0);
+        let (per_long, mask) = (64 / self.bits, (1u64 << self.bits) - 1);
+        let mut highest = 0;
+        for (some, long) in out.chunks_mut(per_long).zip(self.data) {
+            let mut long = u64::from_be_bytes(*long);
+            for to in some {
+                *to = (long & mask) as u16;
+                highest = highest.max(*to);
+                long >>= self.bits;
+            }
+        }
+        usize::from(highest) < self.palette.len()
     }
-    Some(out)
+
+    /// The block at a place, in the same order.
+    pub fn at(&self, i: usize) -> Option<&'a Arc<str>> {
+        if self.bits == 0 {
+            return self.palette.first();
+        }
+        let per_long = 64 / self.bits;
+        let long = u64::from_be_bytes(*self.data.get(i / per_long)?);
+        let index = long >> (i % per_long * self.bits) & ((1 << self.bits) - 1);
+        self.palette.get(index as usize)
+    }
+}
+
+/// More than a world has, and no more than this is kept.
+const MOST_KEPT: usize = 1 << 15;
+
+thread_local! {
+    /// The blocks this thread has read in palettes, by their very bytes and their kind: a world
+    /// has some thousands of them, millions of times.
+    static READ: RefCell<HashMap<Box<[u8]>, Arc<str>>> = RefCell::default();
+}
+
+/// A palette's block and its states, as text: the same one read again on the same thread is the
+/// same text, not only an equal one.
+fn block_text(entry: &Raw) -> Option<Arc<str>> {
+    let bytes = entry.bytes()?;
+    if let Some(text) = READ.with_borrow(|read| read.get(bytes).cloned()) {
+        return Some(text);
+    }
+    let nbt = entry.value()?;
+    let (name, props) = palette_entry(&nbt)?;
+    let text: Arc<str> = counted_state(name, props).into();
+    READ.with_borrow_mut(|read| {
+        if read.len() >= MOST_KEPT {
+            read.clear();
+        }
+        read.insert(bytes.into(), text.clone());
+    });
+    Some(text)
 }
 
 /// What [`for_each_section`] tells of each section.
-pub type SectionVisit<'a> = dyn FnMut(i32, i32, i32, i32, &[String], &[u16]) + 'a;
-/// What [`scan`] tells of a block entity: its dimension, itself, and the state of the block it
+pub type SectionVisit<'a> = dyn FnMut(i32, i32, i32, i32, &Section) + 'a;
+/// What [`scan_files`] tells of a block entity: its dimension, itself, and the state of the block it
 /// is on, as a palette says it; `None` if that section could not be read.
 pub type HeldVisit<'a> = dyn FnMut(i32, &Nbt, Option<&str>) + 'a;
-/// What [`scan`] tells of an entity: its dimension, and itself.
+/// What [`scan_files`] tells of an entity: its dimension, and itself.
 pub type EntityVisit<'a> = dyn FnMut(i32, &Nbt) + 'a;
 
 /// Each section of a world saved since 1.18 that can be read: its dimension, x, its height in
-/// sixteens, z, its palette as `World::block_states` says them, and an entry for each block.
+/// sixteens, z, and itself.
 /// Returns how many could not be read. Reads, and never writes.
 pub fn for_each_section(world_dir: &Path, each: &mut SectionVisit) -> Result<u64, String> {
-    scan(world_dir, &mut |_, _| true, each, &mut |_, _, _| {}, None)
-}
-
-/// The state of the block at a place, among the sections of its chunk.
-fn state_at<'a>(sections: &'a [(i32, Vec<String>, Vec<u16>)], be: &Nbt) -> Option<&'a str> {
-    let at = |key: &str| be.get(key).and_then(Nbt::as_i64);
-    let (x, y, z) = (at("x")?, at("y")?, at("z")?);
-    let (_, palette, indices) = sections.iter().find(|s| i64::from(s.0) == y >> 4)?;
-    let index = ((y & 15) << 8 | (z & 15) << 4 | (x & 15)) as usize;
-    palette
-        .get(usize::from(*indices.get(index)?))
-        .map(String::as_str)
-}
-
-/// One reading of a world saved since 1.18: each section as [`for_each_section`] tells it, then
-/// the block entities of its chunk; and last, if asked for, the entities, from their own files.
-/// `step` is told before each file how many are done and of how many; `false` stops it there.
-/// Returns how many could not be read. Reads, and never writes.
-pub fn scan(
-    world_dir: &Path,
-    step: &mut dyn FnMut(usize, usize) -> bool,
-    each: &mut SectionVisit,
-    block_entity: &mut HeldVisit,
-    entity: Option<&mut EntityVisit>,
-) -> Result<u64, String> {
     if !is_world(world_dir) {
         return Err("not a Java world: no compressed level.dat".to_string());
     }
-    let mut unreadable = 0;
-    let files = files_of(world_dir, entity.is_some());
-    for (done, file) in files.iter().filter(|f| !f.entities).enumerate() {
-        if !step(done, files.len()) {
-            return Ok(unreadable);
-        }
-        unreadable += read_region(file, each, block_entity);
-    }
-    let Some(entity) = entity else {
-        return Ok(unreadable);
-    };
-    let regions = files.iter().filter(|f| !f.entities).count();
-    for (done, file) in files.iter().filter(|f| f.entities).enumerate() {
-        if !step(regions + done, files.len()) {
-            return Ok(unreadable);
-        }
-        unreadable += read_entities(file, entity);
-    }
-    Ok(unreadable)
+    let files = files_of(world_dir, false);
+    let read = |f| read_region(f, each, &mut |_, _, _| {}, None);
+    Ok(files.iter().map(read).sum())
 }
+
+/// A section's biomes: its dimension, x, its height, z, and them.
+type BiomesVisit<'a> = dyn FnMut(i32, i32, i32, i32, Biomes<String>) + 'a;
 
 /// A file of a world: chunks, or the entities of some.
 struct WorldFile {
@@ -698,7 +728,11 @@ fn files_of(world_dir: &Path, with_entities: bool) -> Vec<WorldFile> {
         }
         for d in &dimensions {
             let folder = if entities { "entities" } else { "region" };
-            for path in region_files(&d.root.join(folder)) {
+            let mut files = region_files(&d.root.join(folder));
+            // the largest first: those done at the same time are of a size, and no core waits long
+            let size = |path: &PathBuf| std::fs::metadata(path).map_or(0, |m| m.len());
+            files.sort_by_cached_key(|path| (std::cmp::Reverse(size(path)), path.clone()));
+            for path in files {
                 out.push(WorldFile {
                     dimension: d.number,
                     path,
@@ -711,25 +745,47 @@ fn files_of(world_dir: &Path, with_entities: bool) -> Vec<WorldFile> {
 }
 
 /// What [`scan_files`] does with each section: as [`SectionVisit`], with the file's own `S`.
-pub type SectionWork<'a, S> = dyn Fn(&mut S, i32, i32, i32, i32, &[String], &[u16]) + Sync + 'a;
+pub type SectionWork<'a, S> = dyn Fn(&mut S, i32, i32, i32, i32, &Section) + Sync + 'a;
+/// What [`scan_files`] does with a section's biomes: its dimension, x, its height, z, and them.
+pub type BiomesWork<'a, S> = dyn Fn(&mut S, i32, i32, i32, i32, Biomes<String>) + Sync + 'a;
 /// As [`HeldVisit`].
 pub type HeldWork<'a, S> = dyn Fn(&mut S, i32, &Nbt, Option<&str>) + Sync + 'a;
 /// As [`EntityVisit`].
 pub type EntityWork<'a, S> = dyn Fn(&mut S, i32, &Nbt) + Sync + 'a;
 
-/// [`scan`] with each file on any core: each has an `S` of its own, and all come back, in the
-/// order of the files. `None` if `step` stopped it.
+/// One reading of a world saved since 1.18, each file on any core: its sections, their biomes, what
+/// its blocks hold, and the entities, from their own files. Each file has an `S` of its own, and all
+/// come back, in the order of the files. `step` is told how many are done and of how many; `None` if
+/// it stopped there. Reads, and never writes.
 pub fn scan_files<S: Default + Send>(
     world_dir: &Path,
     step: &mut dyn FnMut(usize, usize) -> bool,
     each: &SectionWork<S>,
+    biomes: &BiomesWork<S>,
     block_entity: &HeldWork<S>,
     entity: &EntityWork<S>,
 ) -> Result<Option<Vec<S>>, String> {
     if !is_world(world_dir) {
         return Err("not a Java world: no compressed level.dat".to_string());
     }
-    let files = files_of(world_dir, true);
+    read_files(
+        &files_of(world_dir, true),
+        step,
+        each,
+        biomes,
+        block_entity,
+        entity,
+    )
+}
+
+fn read_files<S: Default + Send>(
+    files: &[WorldFile],
+    step: &mut dyn FnMut(usize, usize) -> bool,
+    each: &SectionWork<S>,
+    biomes: &BiomesWork<S>,
+    block_entity: &HeldWork<S>,
+    entity: &EntityWork<S>,
+) -> Result<Option<Vec<S>>, String> {
     let mut out = Vec::with_capacity(files.len());
     for group in files.chunks((threads() * 2).max(1)) {
         if !step(out.len(), files.len()) {
@@ -743,10 +799,9 @@ pub fn scan_files<S: Default + Send>(
                 let own = std::cell::RefCell::new(&mut own);
                 read_region(
                     file,
-                    &mut |dim, x, y, z, palette, indices| {
-                        each(&mut own.borrow_mut(), dim, x, y, z, palette, indices)
-                    },
+                    &mut |dim, x, y, z, section| each(&mut own.borrow_mut(), dim, x, y, z, section),
                     &mut |dim, be, state| block_entity(&mut own.borrow_mut(), dim, be, state),
+                    Some(&mut |dim, x, y, z, b| biomes(&mut own.borrow_mut(), dim, x, y, z, b)),
                 );
             }
             own
@@ -757,53 +812,159 @@ pub fn scan_files<S: Default + Send>(
 
 /// Each section of a region's chunks, and then what its blocks hold. Returns how much of it
 /// cannot be read.
-fn read_region(file: &WorldFile, each: &mut SectionVisit, block_entity: &mut HeldVisit) -> u64 {
+fn read_region(
+    file: &WorldFile,
+    each: &mut SectionVisit,
+    block_entity: &mut HeldVisit,
+    mut biomes: Option<&mut BiomesVisit>,
+) -> u64 {
     let mut bad = 0;
+    let mut palettes = Palettes::new();
     let unreadable = each_chunk(&file.path, &mut |_, bytes| {
-        let Ok((root, _)) = read_compound_big(bytes) else {
-            bad += 1;
-            return;
-        };
-        let position = |key: &str| root.get(key).and_then(Nbt::as_i64).map(|v| v as i32);
-        let (Some(x), Some(z)) = (position("xPos"), position("zPos")) else {
-            bad += 1;
-            return;
-        };
-        let held = list(&root, "block_entities");
-        let mut read_sections = Vec::new();
-        for section in list(&root, "sections") {
-            let (Some(states), Some(y)) = (
-                section.get("block_states"),
-                section.get("Y").and_then(Nbt::as_i64),
-            ) else {
-                continue;
-            };
-            let palette: Option<Vec<String>> = list(states, "palette")
-                .iter()
-                .map(|entry| {
-                    let (name, props) = palette_entry(entry)?;
-                    Some(counted_state(name, props))
-                })
-                .collect();
-            let read = palette.and_then(|palette| {
-                let indices = section_indices(palette.len(), states.get("data"))?;
-                Some((palette, indices))
-            });
-            match read {
-                Some((palette, indices)) => {
-                    each(file.dimension, x, y as i32, z, &palette, &indices);
-                    if !held.is_empty() {
-                        read_sections.push((y as i32, palette, indices));
-                    }
-                }
-                None => bad += 1,
-            }
-        }
-        for be in held {
-            block_entity(file.dimension, be, state_at(&read_sections, be));
-        }
+        let biomes = biomes.as_mut().map(|b| &mut **b as &mut BiomesVisit);
+        bad += read_chunk(
+            file.dimension,
+            bytes,
+            &mut palettes,
+            each,
+            block_entity,
+            biomes,
+        );
     });
     unreadable + bad
+}
+
+/// The palette of each section of a chunk, for what its blocks hold. Those of one are written over by
+/// the next.
+type Palettes = Vec<(i32, Vec<Arc<str>>)>;
+
+/// One chunk as a region keeps it, compressed with zlib: what [`scan_files`] would tell of it, to
+/// one `S`. Returns how much of it cannot be read.
+pub fn scan_chunk<S>(
+    dimension: i32,
+    compressed: &[u8],
+    own: &mut S,
+    each: &SectionWork<S>,
+    biomes: &BiomesWork<S>,
+    block_entity: &HeldWork<S>,
+) -> u64 {
+    let Ok(bytes) = zlib_decompress(compressed, MAX_CHUNK) else {
+        return 1;
+    };
+    let own = RefCell::new(own);
+    read_chunk(
+        dimension,
+        &bytes,
+        &mut Palettes::new(),
+        &mut |dim, x, y, z, section| each(&mut own.borrow_mut(), dim, x, y, z, section),
+        &mut |dim, be, state| block_entity(&mut own.borrow_mut(), dim, be, state),
+        Some(&mut |dim, x, y, z, b| biomes(&mut own.borrow_mut(), dim, x, y, z, b)),
+    )
+}
+
+fn read_chunk(
+    dimension: i32,
+    bytes: &[u8],
+    palettes: &mut Palettes,
+    each: &mut SectionVisit,
+    block_entity: &mut HeldVisit,
+    mut biomes: Option<&mut BiomesVisit>,
+) -> u64 {
+    let mut bad = 0;
+    {
+        let Some(root) = Raw::root(bytes) else {
+            return 1;
+        };
+        let (mut x, mut z, mut sections, mut held) = (None, None, None, None);
+        let whole = root.fields(|name, value| {
+            match name {
+                b"xPos" => x = value.number().map(|v| v as i32),
+                b"zPos" => z = value.number().map(|v| v as i32),
+                b"sections" => sections = Some(value),
+                b"block_entities" => held = Some(value),
+                _ => {}
+            }
+            true
+        });
+        let (Some(x), Some(z), Some(())) = (x, z, whole) else {
+            return 1;
+        };
+        // those of the last chunk are written over
+        let mut used = 0;
+        let mut places: Vec<Option<&[[u8; 8]]>> = Vec::new();
+        let read = sections.map_or(Some(()), |list| {
+            list.items(|section| {
+                let Some(y) = section.get("Y").and_then(|y| y.number()) else {
+                    return;
+                };
+                let y = y as i32;
+                if let Some(biomes) = &mut biomes {
+                    if let Some(read) = read_java(&section) {
+                        biomes(dimension, x, y, z, read);
+                    }
+                }
+                let Some(states) = section.get("block_states") else {
+                    return;
+                };
+                if palettes.len() == used {
+                    palettes.push((y, Vec::new()));
+                }
+                let (at, palette) = &mut palettes[used];
+                *at = y;
+                palette.clear();
+                let mut each_one = true;
+                let list = states.get("palette").and_then(|p| {
+                    p.items(|entry| match block_text(&entry) {
+                        Some(text) => palette.push(text),
+                        None => each_one = false,
+                    })
+                });
+                let data = states.get("data");
+                let longs = data.and_then(|d| d.longs());
+                let right = list.is_some() && each_one && data.is_some() == longs.is_some();
+                match Section::new(palette, longs).filter(|_| right) {
+                    Some(read) => {
+                        each(dimension, x, y, z, &read);
+                        places.push(longs);
+                        used += 1;
+                    }
+                    None => bad += 1,
+                }
+            })
+        });
+        bad += u64::from(read.is_none());
+        let state_of = |be: &Nbt| {
+            let at = |key: &str| be.get(key).and_then(Nbt::as_i64);
+            let (x, y, z) = (at("x")?, at("y")?, at("z")?);
+            let i = palettes[..used]
+                .iter()
+                .position(|s| i64::from(s.0) == y >> 4)?;
+            let section = Section::new(&palettes[i].1, places[i])?;
+            section
+                .at(((y & 15) << 8 | (z & 15) << 4 | (x & 15)) as usize)
+                .cloned()
+        };
+        if let Some(held) = held {
+            let all = held.items(|be| match be.value() {
+                Some(be) => block_entity(dimension, &be, state_of(&be).as_deref()),
+                None => bad += 1,
+            });
+            bad += u64::from(all.is_none());
+        }
+    }
+    bad
+}
+
+/// How many entities a world has in files of their own.
+pub fn count_entities(world_dir: &Path) -> u64 {
+    let files = files_of(world_dir, true);
+    let files: Vec<WorldFile> = files.into_iter().filter(|f| f.entities).collect();
+    let each = par_map(&files, |file| {
+        let mut n = 0;
+        read_entities(file, &mut |_, _| n += 1);
+        n
+    });
+    each.into_iter().sum()
 }
 
 fn read_entities(file: &WorldFile, entity: &mut EntityVisit) -> u64 {

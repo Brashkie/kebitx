@@ -13,6 +13,7 @@
 
 #include "draw.h"
 #include "ui.h"
+#include "watch.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -77,6 +78,16 @@ static int make_folder(const char *folder) {
     return -1;
 }
 
+/* The same on every computer: a game that is opened after a while, and an app that does little. */
+static int watch(Watch *w) {
+    static int at;
+    int i = at++ % 121, open = i > 30, wave = (i * 7) % 11, load = i > 90 && i < 100 ? 30 : 0;
+    *w = (Watch){.cpu = 12 + wave + (open ? 28 + load : 0), .cores = 12, .memory = 16ull << 30, .memory_used = (6ull << 30) + (open ? (uint64_t)(i < 60 ? i - 30 : 30) * 110 << 20 : 0)};
+    w->each[WATCH_KEBITX] = (WatchOne){1, wave / 10.0, 0, 46ull << 20, 0, 0, 300 + i, 9};
+    if (open) w->each[WATCH_JAVA] = (WatchOne){1, 24 + wave / 2.0 + load, 61, (uint64_t)(i < 60 ? i - 20 : 40) * 90 << 20, 3 << 20, 1 << 20, i - 30, 88};
+    return 1;
+}
+
 static int save(const char *path, const uint32_t *pixels, int w, int h) {
     size_t count = (size_t)w * (size_t)h, i = 1;
     while (i < count && pixels[i] == pixels[0]) i++;
@@ -121,7 +132,7 @@ int main(int argc, char **argv) {
     if (open_library(argv[1]) != 0) return 3;
     if (font_add(FACE_REGULAR, argv[2]) != 0) return 4;
     font_add(FACE_BOLD, argv[3]);
-    const System system = {symbol, start, post, list, show, copy, paste, ".", NULL, make_folder, touch, NULL, NULL};
+    const System system = {symbol, start, post, list, show, copy, paste, ".", NULL, make_folder, touch, .watch = watch};
     if (ui_start(&system, language, scale) != 0) return 3;
     ui_force(language, theme);
     ui_area(area[0], area[1], area[2], area[3]);

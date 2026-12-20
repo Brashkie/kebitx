@@ -396,7 +396,6 @@ pub fn java_side(jar: &JavaJar) -> Side {
     let lang = jar
         .read("assets/minecraft/lang/en_us.json")
         .and_then(|b| json::parse(&String::from_utf8_lossy(&b)).ok());
-    let mut uses: Vec<(String, BTreeSet<String>)> = Vec::new();
     let mut states: Vec<String> = jar
         .zip
         .names()
@@ -405,7 +404,17 @@ pub fn java_side(jar: &JavaJar) -> Side {
         .map(str::to_string)
         .collect();
     states.sort();
-    for id in states {
+    let textures = par_map(&states, |id| {
+        let mut textures = BTreeSet::new();
+        let state = jar
+            .read(&format!("assets/minecraft/blockstates/{id}.json"))
+            .and_then(|b| json::parse(&String::from_utf8_lossy(&b)).ok());
+        for model in state.iter().flat_map(models_in) {
+            model_textures(jar, &model, 0, &mut textures);
+        }
+        textures
+    });
+    for id in &states {
         if let Some(name) = lang
             .as_ref()
             .and_then(|l| l.get(&format!("block.minecraft.{id}")))
@@ -413,18 +422,9 @@ pub fn java_side(jar: &JavaJar) -> Side {
         {
             side.names.insert(id.clone(), name.to_string());
         }
-        let mut textures = BTreeSet::new();
-        let state = jar
-            .read(&format!("assets/minecraft/blockstates/{id}.json"))
-            .and_then(|b| json::parse(&String::from_utf8_lossy(&b)).ok());
-        if let Some(state) = state {
-            for model in models_in(&state) {
-                model_textures(jar, &model, 0, &mut textures);
-            }
-        }
         side.ids.insert(id.clone());
-        uses.push((id, textures));
     }
+    let uses: Vec<(String, BTreeSet<String>)> = states.into_iter().zip(textures).collect();
     let every: Vec<String> = uses
         .iter()
         .flat_map(|(_, t)| t.iter().cloned())

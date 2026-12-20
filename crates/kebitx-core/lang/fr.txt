@@ -284,7 +284,6 @@ Blocs : {0} % prouvés, {1} % avec moins de preuves, {2} % perdent un détail, {
 Entités : {0} converties, {1} perdues
 Coffres, panneaux et autres : {0} convertis, {1} perdus
 Tout ce qui a été écrit a été relu et est comme prévu.
-Les biomes ne sont pas convertis.
 Si le jeu est ouvert, fermez-le et rouvrez-le pour voir le nouveau monde.
 Ce qui a été écrit n'a pas été relu comme prévu : rien n'a été conservé.
 Créez un nouveau monde dans Bedrock, entrez-y une fois et quittez. Puis réessayez : la conversion doit partir d'un monde créé par le jeu.
@@ -462,7 +461,6 @@ Défaut visuel
 1 défaut visuel
 {0} défauts visuels
 Montre chaque modèle en 3D et chaque texture, pixel par pixel.
-Glisser pour tourner, molette pour zoomer
 Impossible de lister les modèles et textures
 Affiché avec la seule texture du même nom
 Lire
@@ -540,3 +538,62 @@ Gonflement
 Nage
 Échelle horizontale
 Échelle verticale
+Glisser : tourner. Molette enfoncée et glisser : déplacer. Molette : zoom
+Glisser pour déplacer, molette pour zoomer
+Un doigt le tourne, deux le déplacent et l'agrandissent
+Avant
+Réparé
+Réparer ceci
+Modifier {0}. {1} ({2})
+{0} : des faces en conflit, la plus petite passe 0.01 devant
+{0} : ses faces s'arrêtent où l'image s'arrête
+{0} : ses cubes inversés, à l'endroit
+{0} : indique la taille de son image, {1} × {2}
+{0} : seulement les {1} images que contient son fichier
+{0} : {1} × {2}, tout ce que le jeu en montre
+{0} : la même image, en PNG comme son nom l'indique
+{0} : {1} à la place, le matériau du jeu adapté à son image
+Réparables ici : {0}
+l'entité est invisible ; ajoutez son entité client, avec le même identifiant, au pack de ressources
+l'objet n'a pas d'icône ; ajoutez {0} à textures/item_texture.json du pack de ressources, ou corrigez le nom
+le bloc affiche la texture manquante ; ajoutez {0} à textures/terrain_texture.json du pack de ressources, ou corrigez le nom
+le bloc n'a pas de forme ; ajoutez au pack de ressources un modèle qui définit {0}, ou corrigez le nom
+le bloc affiche la texture manquante ; donnez-lui minecraft:material_instances, ou une entrée dans blocks.json du pack de ressources
+il dessine une entité que le pack de comportement ne définit pas : il ne fait rien ; définissez-la, ou retirez le fichier
+le jeu ne les associe pas ; mettez à jour l'autre pack, ou baissez la version dans dependencies
+{0} : aucun pack de ressources ne dessine cette entité
+{0} : son icône {1} n'est dans aucun pack de ressources
+{0} : sa texture {1} n'est dans aucun pack de ressources
+{0} : son modèle {1} n'est dans aucun pack de ressources
+{0} : rien ne dit à quoi ressemble ce bloc
+{0} : dessinée, mais aucun pack de comportement ne la définit
+{0} : il demande une version plus récente d'un autre pack ({1})
+Vérifié avec : {0}
+Liens entre packs : {0}
+Non reliés : {0}
+Packs nécessaires absents d'ici : {0}
+Biomes : {0} chunks convertis, {1} avec un biome inconnu
+personne ne la voit, ce qui peut être voulu ; sinon, ajoutez son entité client au pack de ressources
+Performances
+Mesure en cours...
+Il reste de la marge
+Le processeur est à sa limite
+La mémoire est presque pleine
+Fermez ce dont vous n'avez pas besoin : sans mémoire libre, tout ralentit.
+Minecraft n'est pas ouvert. Dès que vous l'ouvrez, ce qu'il utilise apparaît ici.
+Minecraft utilise {0} du processeur et {1} de mémoire.
+Sur un téléphone, une application ne voit que ce qu'elle utilise elle-même.
+Ce qu'utilisent en ce moment cet ordinateur, Minecraft et Kebitx.
+Processeur
+Mémoire
+Mémoire max.
+Graphismes
+Disque
+Ouvert depuis
+Cet ordinateur
+{0} sur {1}
+maintenant
+il y a {0} min
+il y a {0} h
+il y a {0} jours
+il y a {0} mois

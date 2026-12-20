@@ -15,9 +15,21 @@ use crate::json::Json;
 pub enum CubeUv {
     /// Box UV: one offset, the six faces unfolded around it.
     Box([f64; 2]),
-    /// Per-face UV: `(face, [u, v], [w, h])`; a negative size flips the face. One the file does
-    /// not say is the face's own, as the game's arrow has them.
-    PerFace(Vec<(String, [f64; 2], [f64; 2])>),
+    /// Per-face UV.
+    PerFace(Vec<FaceUv>),
+}
+
+/// What one face shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FaceUv {
+    /// `north`, `up`, ...
+    pub name: String,
+    pub at: [f64; 2],
+    /// A negative size flips the face. One the file does not say is the face's own, as the game's
+    /// arrow has them.
+    pub size: [f64; 2],
+    /// Quarters of a turn, clockwise: `uv_rotation`.
+    pub turns: u8,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +46,28 @@ pub struct Cube {
     pub rotation: [f64; 3],
     /// Box UV only: painted the other way round.
     pub mirror: bool,
+}
+
+impl Cube {
+    /// On how many axes it goes the wrong way: a negative size, or an `inflate` that shrinks it
+    /// past nothing. `None` for a flat one, which has no inside.
+    fn backwards(&self) -> Option<usize> {
+        let sides = self.size.map(|s| s + 2.0 * self.inflate);
+        let flat = sides.contains(&0.0) || self.size.contains(&0.0);
+        (!flat).then(|| sides.iter().filter(|s| **s < 0.0).count())
+    }
+
+    /// Its faces look inwards, which nobody asks for by one axis only. (By two, it is turned half
+    /// around and looks as any other.)
+    pub fn inside_out(&self) -> bool {
+        self.backwards() == Some(1)
+    }
+
+    /// Backwards on its three axes: how authors draw an outline around something, since only
+    /// what is behind it is seen.
+    pub fn outline(&self) -> bool {
+        self.backwards() == Some(3)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -189,7 +223,13 @@ fn uv(v: Option<&Json>, [x, y, z]: [f64; 3]) -> Option<CubeUv> {
                     _ => [x, z],
                 },
             };
-            Some((face.clone(), vec_n::<2>(f.get("uv"))?, size))
+            let turns = num(f.get("uv_rotation")).map_or(0, |r| (r / 90.0).rem_euclid(4.0) as u8);
+            Some(FaceUv {
+                name: face.clone(),
+                at: vec_n::<2>(f.get("uv"))?,
+                size,
+                turns,
+            })
         })
         .collect();
     Some(CubeUv::PerFace(faces))
@@ -208,7 +248,12 @@ mod tests {
                 "cubes": [{"origin": [0, -1.5, -3], "size": [0, 5, 16], "uv": {"east": {"uv": [0, 0]}}}]}]}]}"#,
         )
         .unwrap();
-        let uv = CubeUv::PerFace(vec![("east".into(), [0.0, 0.0], [16.0, 5.0])]);
+        let uv = CubeUv::PerFace(vec![FaceUv {
+            name: "east".into(),
+            at: [0.0, 0.0],
+            size: [16.0, 5.0],
+            turns: 0,
+        }]);
         assert_eq!(parse_models(&arrow)[0].bones[0].cubes[0].uv, Some(uv));
     }
 
@@ -218,7 +263,7 @@ mod tests {
             r#"{"minecraft:geometry": [{"description": {"identifier": "geometry.a", "texture_width": 64, "texture_height": 32},
                 "bones": [{"name": "body", "cubes": [
                     {"origin": [0,0,0], "size": [8, 12, 4], "uv": [16, 16]},
-                    {"origin": [0,0,0], "size": [1, 1, 1], "uv": {"north": {"uv": [0, 0], "uv_size": [1, -1]}}}
+                    {"origin": [0,0,0], "size": [1, 1, 1], "uv": {"north": {"uv": [0, 0], "uv_size": [1, -1], "uv_rotation": 270}}}
                 ]}]}]}"#,
         )
         .unwrap();
@@ -227,11 +272,12 @@ mod tests {
         assert_eq!(m.bones[0].cubes[0].uv, Some(CubeUv::Box([16.0, 16.0])));
         assert_eq!(
             m.bones[0].cubes[1].uv,
-            Some(CubeUv::PerFace(vec![(
-                "north".into(),
-                [0.0, 0.0],
-                [1.0, -1.0]
-            )]))
+            Some(CubeUv::PerFace(vec![FaceUv {
+                name: "north".into(),
+                at: [0.0, 0.0],
+                size: [1.0, -1.0],
+                turns: 3,
+            }]))
         );
 
         let old =

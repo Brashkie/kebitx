@@ -284,7 +284,6 @@ Bloques: {0} % demostrados, {1} % con menos pruebas, {2} % pierden un detalle, {
 Entidades: {0} convertidas, {1} perdidas
 Cofres, carteles y similares: {0} convertidos, {1} perdidos
 Todo lo escrito se ha vuelto a leer y es como debía.
-Los biomas no se convierten.
 Si el juego está abierto, ciérralo y vuelve a abrirlo para ver el mundo nuevo.
 Lo escrito no se leyó de vuelta como debía, así que no se ha guardado.
 Crea un mundo nuevo en Bedrock, entra una vez y sal. Luego prueba otra vez: la conversión necesita partir de uno hecho por el juego.
@@ -462,7 +461,6 @@ Se ve mal
 1 cosa que se ve mal
 {0} cosas que se ven mal
 Muestra cada modelo en 3D y cada textura, píxel a píxel.
-Arrastra para girarlo, rueda para acercar
 No se pudieron listar los modelos y texturas
 Se muestra con la única textura del mismo nombre
 Reproducir
@@ -540,3 +538,62 @@ Hinchazón
 Nado
 Escala horizontal
 Escala vertical
+Arrastra: girar. Rueda presionada y arrastrar: mover. Rueda: acercar
+Arrastra para moverla, rueda para acercar
+Un dedo lo gira, dos lo mueven y lo acercan
+Antes
+Reparado
+Reparar esto
+Editar {0}. {1} ({2})
+{0}: de las caras que se pelean, la menor pasa 0.01 adelante
+{0}: sus caras terminan donde termina la imagen
+{0}: sus cubos del revés, al derecho
+{0}: dice el tamaño que tiene su imagen, {1} × {2}
+{0}: solo los {1} cuadros que tiene su imagen
+{0}: {1} × {2}, todo lo que el juego muestra de él
+{0}: la misma imagen, como el PNG que dice su nombre
+{0}: en su lugar {1}, el material del juego que va con su imagen
+Se pueden reparar aquí: {0}
+la entidad es invisible; añade su entidad de cliente, con el mismo identificador, al pack de recursos
+el ítem no tiene icono; añade {0} a textures/item_texture.json del pack de recursos, o corrige el nombre
+el bloque muestra la textura faltante; añade {0} a textures/terrain_texture.json del pack de recursos, o corrige el nombre
+el bloque no tiene forma; añade al pack de recursos un modelo que defina {0}, o corrige el nombre
+el bloque muestra la textura faltante; dale minecraft:material_instances, o una entrada en blocks.json del pack de recursos
+dibuja una entidad que el pack de comportamiento no define: no hace nada; defínela, o quita el archivo
+el juego no los une; actualiza el otro pack, o baja la versión en dependencies
+{0}: ningún pack de recursos dibuja esta entidad
+{0}: su icono {1} no está en ningún pack de recursos
+{0}: su textura {1} no está en ningún pack de recursos
+{0}: su modelo {1} no está en ningún pack de recursos
+{0}: nada dice cómo se ve este bloque
+{0}: se dibuja, pero ningún pack de comportamiento la define
+{0}: pide una versión más nueva de otro pack ({1})
+Revisado junto con: {0}
+Conexiones entre packs: {0}
+Sin conectar: {0}
+Packs que necesita y no están aquí: {0}
+Biomas: {0} chunks convertidos, {1} con uno que no se conoce
+nadie la ve, y puede ser a propósito; si no, añade su entidad de cliente al pack de recursos
+Rendimiento
+Midiendo...
+Va sobrado
+El procesador está al límite
+La memoria está casi llena
+Cierra lo que no necesites: sin memoria libre, todo va lento.
+Minecraft no está abierto. Cuando lo abras, lo que consume aparece aquí solo.
+Minecraft usa el {0} del procesador y {1} de memoria.
+En un teléfono, una app solo puede ver lo que consume ella misma.
+Lo que están usando ahora mismo este equipo, Minecraft y Kebitx.
+Procesador
+Memoria
+Máx. memoria
+Gráfica
+Disco
+Abierto
+Este equipo
+{0} de {1}
+ahora
+hace {0} min
+hace {0} h
+hace {0} días
+hace {0} meses

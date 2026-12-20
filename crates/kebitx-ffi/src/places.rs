@@ -12,6 +12,7 @@ use kebitx_java::{is_java, is_mod_folder, JavaAssets};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// Bedrock's folders, the ones people work on first.
 const BEDROCK: [(&str, &str); 5] = [
@@ -30,6 +31,36 @@ pub struct Place {
     pub what: &'static str,
     pub name: String,
     pub path: PathBuf,
+    /// When a world was last saved.
+    pub saved: Option<SystemTime>,
+}
+
+impl Place {
+    fn new(what: &'static str, name: String, path: PathBuf) -> Self {
+        let world = what == "World" || what == "Java world";
+        let saved = world
+            .then(|| fs::metadata(path.join("level.dat")).ok()?.modified().ok())
+            .flatten();
+        Place {
+            what,
+            name,
+            path,
+            saved,
+        }
+    }
+}
+
+/// How long ago that was, as people say it. `None` if it is not in the past.
+fn ago(then: SystemTime, now: SystemTime) -> Option<String> {
+    use kebitx_core::i18n::{tf, tr};
+    let minutes = now.duration_since(then).ok()?.as_secs() / 60;
+    let (hours, days) = (minutes / 60, minutes / 60 / 24);
+    Some(match (minutes, hours, days) {
+        (0..60, ..) => tf(tr("{0} min ago"), &[&minutes]),
+        (_, 0..48, _) => tf(tr("{0} h ago"), &[&hours]),
+        (.., 0..60) => tf(tr("{0} days ago"), &[&days]),
+        _ => tf(tr("{0} months ago"), &[&(days / 30)]),
+    })
 }
 
 fn children(dir: &Path) -> Vec<PathBuf> {
@@ -84,14 +115,14 @@ fn icon_of(path: &Path) -> Option<String> {
 }
 
 /// Everything under these game folders that can be given a verdict or read, so a
-/// world only if it uses packs or has saved data: the ones people use most first, and by name
-/// within each kind.
+/// world only if it uses packs or has saved data: the ones people use most first; within each
+/// kind, worlds from the last one played, and packs by name.
 pub fn find(bedrock: &[PathBuf], java: &[PathBuf]) -> Vec<Place> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut add = |out: &mut Vec<Place>, mut found: Vec<Place>| {
         found.retain(|p| seen.insert(p.path.clone()));
-        found.sort_by_key(|p| p.name.to_lowercase());
+        found.sort_by_key(|p| (std::cmp::Reverse(p.saved), p.name.to_lowercase()));
         out.append(&mut found);
     };
 
@@ -99,10 +130,9 @@ pub fn find(bedrock: &[PathBuf], java: &[PathBuf]) -> Vec<Place> {
         .iter()
         .map(|dir| dir.join("mods"))
         .filter(|mods| is_mod_folder(mods))
-        .map(|path| Place {
-            what: "Mods folder",
-            name: kebitx_core::i18n::tr("Java mods").to_string(),
-            path,
+        .map(|path| {
+            let name = kebitx_core::i18n::tr("Java mods").to_string();
+            Place::new("Mods folder", name, path)
         })
         .collect();
     add(&mut out, mods);
@@ -120,14 +150,9 @@ pub fn find(bedrock: &[PathBuf], java: &[PathBuf]) -> Vec<Place> {
                     is_resource_pack(p) || is_behavior_pack(p)
                 }
             })
-            .map(|path| Place {
-                what,
-                name: if is_world {
-                    world_name(&path)
-                } else {
-                    pack_name(&path)
-                },
-                path,
+            .map(|path| {
+                let name = if is_world { world_name } else { pack_name };
+                Place::new(what, name(&path), path)
             })
             .collect();
         add(&mut out, found);
@@ -137,11 +162,7 @@ pub fn find(bedrock: &[PathBuf], java: &[PathBuf]) -> Vec<Place> {
         .iter()
         .flat_map(|dir| children(&dir.join("saves")))
         .filter(|p| kebitx_world::java::is_world(p))
-        .map(|path| Place {
-            what: "Java world",
-            name: folder_name(&path),
-            path,
-        })
+        .map(|path| Place::new("Java world", folder_name(&path), path))
         .collect();
     add(&mut out, java_worlds);
 
@@ -149,29 +170,31 @@ pub fn find(bedrock: &[PathBuf], java: &[PathBuf]) -> Vec<Place> {
         .iter()
         .flat_map(|dir| children(&dir.join("resourcepacks")))
         .filter(|p| is_java(p))
-        .map(|path| Place {
-            what: "Java resource pack",
-            name: folder_name(&path),
-            path,
-        })
+        .map(|path| Place::new("Java resource pack", folder_name(&path), path))
         .collect();
     add(&mut out, packs);
     out
 }
 
-/// The report of `kebitx_places`: one note per place, as `what\tname\tpath`, and after
-/// them `\t\tview` when it has a picture, for `kebitx_view_open`. A
+/// The report of `kebitx_places`: one note per place, as
+/// `what\tname\tpath\tmore\tview`: `more` is how long ago a world was played, and `view` its
+/// picture, for `kebitx_view_open`; what it does not have is empty, or not there. A
 /// `what` of `Shortcut` is a game folder to browse from, and not to analyse.
 pub fn places_json() -> String {
     let java = JavaAssets::launcher_dirs();
+    let now = SystemTime::now();
     let mut notes: Vec<String> = find(&mojang::all_roots(), &java)
         .into_iter()
         .map(|p| {
-            let place = format!("{}\t{}\t{}", p.what, p.name, p.path.display());
-            match icon_of(&p.path) {
-                Some(icon) => format!("{place}\t\t{icon}"),
-                None => place,
-            }
+            let more = p.saved.and_then(|s| ago(s, now)).unwrap_or_default();
+            let view = icon_of(&p.path).unwrap_or_default();
+            let note = format!(
+                "{}\t{}\t{}\t{more}\t{view}",
+                p.what,
+                p.name,
+                p.path.display()
+            );
+            note.trim_end_matches('\t').to_string()
         })
         .collect();
     let shortcuts = mojang::com_mojang()
@@ -193,6 +216,7 @@ pub fn places_json() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn write(path: PathBuf, text: &str) {
         fs::create_dir_all(path.parent().expect("a parent")).expect("a folder");
@@ -237,6 +261,13 @@ mod tests {
             &mojang.join("minecraftWorlds/nameless/resource_packs/own"),
             "Own",
         );
+        // one played long before: it comes after
+        let old = SystemTime::now() - Duration::from_secs(90 * 24 * 3600);
+        fs::File::options()
+            .write(true)
+            .open(mojang.join("minecraftWorlds/nameless/level.dat"))
+            .and_then(|f| f.set_modified(old))
+            .expect("a time");
         // a world with no packs in its folder: the same
         write(mojang.join("minecraftWorlds/bare/level.dat"), "");
         // its lists are all it has, and they name an installed pack
@@ -259,15 +290,28 @@ mod tests {
                 ("Mods folder", "Java mods"),
                 ("Dev resource pack", "Able"),
                 ("Dev resource pack", "Zed"),
-                ("World", "listed"),
                 ("World", "My world"),
                 ("World", "nameless"),
+                ("World", "listed"),
                 ("Behavior pack", "Logic"),
                 ("Resource pack", "keyed"),
                 ("Java resource pack", "faithful.zip"),
             ]
         );
         fs::remove_dir_all(&dir).expect("cleaned up");
+    }
+
+    #[test]
+    fn times_are_said_as_people_do() {
+        let now = SystemTime::now();
+        let said = |minutes: u64| ago(now - Duration::from_secs(minutes * 60), now).unwrap();
+        assert_eq!(said(0), "0 min ago");
+        assert_eq!(said(59), "59 min ago");
+        assert_eq!(said(60), "1 h ago");
+        assert_eq!(said(47 * 60), "47 h ago");
+        assert_eq!(said(48 * 60), "2 days ago");
+        assert_eq!(said(60 * 24 * 60), "2 months ago");
+        assert_eq!(ago(now + Duration::from_secs(60), now), None);
     }
 
     #[test]

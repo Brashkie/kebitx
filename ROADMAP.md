@@ -382,6 +382,9 @@ toolkit and no third-party library. The engine stays one, behind the C ABI. What
 is a compiler, the system's own libraries, Objective-C to open a window on macOS, and Android's
 own tools to package an APK.
 
+- [x] What the computer, Minecraft and Kebitx are using, as it happens: processor, memory, disk, and on Windows the
+  graphics card
+- [ ] Graphics use on Linux and macOS
 - [ ] The whole engine through the C ABI:
   - [x] `kebitx_report`: anything `kebitx analyze` reads (Bedrock, Java packs and mods, mods folders),
     as the same lines the CLI prints
@@ -433,7 +436,7 @@ own tools to package an APK.
   against false findings
 - [x] A world in the game's folders reads the packs its lists activate from those folders; a repair
   stays in the world's own folder
-- [ ] Behavior pack to resource pack: an item's icon, a block's geometry and materials
+- [x] Behavior pack to resource pack: an item's icon, a block's geometry and materials, who draws each entity
 - [x] `kebitx analyze` on a folder that holds no pack: it says so, and fails
 - [x] The engine as an Android library: `.so` files built with the NDK
 - [ ] Android storage, checked on a real device before any screen is designed: what an app can
@@ -468,7 +471,9 @@ which converts terrain both ways but leaves most entities behind.
 - [x] The blocks Bedrock splits by a property of Java's, which their names say: double slabs, lit and powered ones
 - [x] Every core: 69 s to 11 s for a world of 1 227 million blocks, the same world written
 - [x] Java to Bedrock on every core: 62 s to 18 s for a world of 983 million blocks, the same world written
-- [ ] States a world itself can prove: a vine needs a block behind it, so which bit is which side can be read
+- [x] Both ways again (2.12.0): to Java 21 s to 5.8 s and 1 273 MB to 420 MB; to Bedrock 23 s to 15.6 s and 1 757 MB to 680 MB, and
+  the world it writes is compressed as the game's own, 859 MB to 156 MB
+- [x] States a world itself can prove: a vine needs a block behind it, so which bit is which side can be read
   from thousands of them
 - [ ] The other blocks one game splits: `wool` against `white_wool`
 - [ ] Which identifier Bedrock writes today: its files keep older keys, so a world must prove it
@@ -481,7 +486,7 @@ which converts terrain both ways but leaves most entities behind.
 - [x] Settings for a conversion, typed errors, one reading of the world
 - [x] What a falling block carries
 - [ ] A villager's level and trades, a cat's colour: numbers with no proof yet
-- [ ] Directions the game's structures did not show: trapdoors, doors, walls' sides
+- [x] Directions the game's structures did not show: trapdoors, doors, walls' sides
 - [x] Convert terrain from Java to Bedrock, on a template Bedrock made, read back part by part
 - [x] Java's default states, from the report of Java's own data generator
 - [x] Open a converted world in Bedrock: it loads, with its terrain as in Java
@@ -490,15 +495,20 @@ which converts terrain both ways but leaves most entities behind.
 - [x] Java to Bedrock: what blocks hold and entities, as Bedrock worlds save them
 - [x] Open in Bedrock a world converted with its chests and entities
 - [ ] Java to Bedrock: vaults, trial spawners, armour, enchantments, the colour of a sheep
-- [ ] Java to Bedrock: wall torches, the sides of fences and walls, beds: no proof yet
+- [x] Java to Bedrock: wall torches, beds and their colour
+- [ ] The colour of banners, which way decorated pots and bee nests look, beetroots: no proof yet
+- [ ] Biomes of Bedrock worlds before 1.18, which were saved by column
 - [x] Water inside other blocks, as `waterlogged`: written, and not fully proven yet
 - [x] Java's block properties from Java worlds' palettes, kept in the learned table
 - [ ] More of them: dripstone and coral were in no world read so far
-- [ ] Biomes: Bedrock saves numbers, and no file of the game says which is which; plains until then
+- [x] Biomes: Bedrock saves numbers, and no file of the game says which is which; the same seed in both games does
 - [ ] Entities, signs, chests and inventories: where Chunker stops
 - [x] Prove it: the same world converted and read back, block by block (both ways)
 
 **More for packs and add-ons.**
+
+- [x] Repair what is seen wrong, with before and after in 3D
+- [ ] The same for an add-on's other pack, from the one that is open
 
 - [ ] Pack explorer: browse what a pack has, with textures and icons on screen, by the own decoder
 - [ ] Apply the optimizer: shrink oversized icons and textures, with a preview, a backup and an undo

@@ -63,7 +63,7 @@ for abi in "${abis[@]}"; do
     "$bin/clang$exe" "--target=$triple$min" -std=gnu11 -O2 -fPIC -shared -Wall -Wextra -Werror \
         -Wno-missing-field-initializers -fvisibility=hidden -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
         -Wl,-soname,libkebitx.so -Wl,-z,max-page-size=16384 -Wl,--no-undefined -Wl,--strip-all \
-        -DLOGO_AS_NUMBERS -I "$work" -I "$root/apps/desktop/src" "$here/src/android.c" "$root/apps/desktop/src/ui.c" \
+        -DLOGO_AS_NUMBERS -I "$work" -I "$root/apps/desktop/src" "$here/src/android.c" "$root/apps/desktop/src/ui.c" "$root/apps/desktop/src/monitor.c" "$root/apps/desktop/src/watch.c" \
         "$root/apps/desktop/src/draw.c" "$root/apps/desktop/src/report.c" \
         -landroid -llog -lm -o "$built/lib/$abi/libkebitx.so"
 done

@@ -79,8 +79,12 @@ typedef enum {
     ICON_CUBE,
     ICON_IMAGE,
     ICON_INFO,
-    ICON_CLOCK
+    ICON_CLOCK,
+    ICON_PULSE
 } Icon;
+
+/* A line with round ends, `width` pixels thick. */
+void line_draw(Canvas *c, float x0, float y0, float x1, float y1, float width, uint32_t color);
 
 /* An icon in the square of `size` pixels from `x`, `y`. */
 void icon_draw(Canvas *c, Icon icon, int x, int y, int size, uint32_t color);

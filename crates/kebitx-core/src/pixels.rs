@@ -19,7 +19,7 @@ use crate::graphics::GraphicsIssue;
 use crate::image::{probe, Format};
 use crate::json::{self, Json};
 use crate::manifest::Pack;
-use crate::mesh::{bounds, side_uv, Side, SIDES};
+use crate::mesh::{bounds, side_turns, side_uv, Side, SIDES};
 use crate::par::par_map;
 use crate::parser::model::{Cube, CubeUv, ModelDef};
 use std::collections::HashMap;
@@ -210,6 +210,13 @@ impl Flat<'_> {
             Side::Up => (part(0), part(1)),
             Side::Down => (part(0), 1.0 - part(1)),
         };
+        // and from the corner of its picture, which may be turned on it
+        let (right, down) = match side_turns(self.cube, self.side) {
+            1 => (down, 1.0 - right),
+            2 => (1.0 - right, 1.0 - down),
+            3 => (1.0 - down, right),
+            _ => (right, down),
+        };
         let u = (a[0] + (b[0] - a[0]) * right) / size[0] * f64::from(picture.width);
         let v = (a[1] + (b[1] - a[1]) * down) / size[1] * f64::from(picture.height);
         (u >= 0.0 && v >= 0.0 && u < f64::from(picture.width) && v < f64::from(picture.height))
@@ -222,6 +229,9 @@ pub struct Fight {
     pub pairs: usize,
     pub bone: String,
     pub cubes: Vec<usize>,
+    /// Each pair: the one that should be in front, and the one behind it. The smaller face goes in
+    /// front, or nothing of it would be seen; of two alike, the one written later.
+    pub order: Vec<(usize, usize)>,
 }
 
 /// See the top of the file.
@@ -231,6 +241,7 @@ pub fn fighting(model: &ModelDef, picture: &Rgba) -> Option<Fight> {
         pairs: 0,
         bone: String::new(),
         cubes: Vec::new(),
+        order: Vec::new(),
     };
     let mut first = 0;
     for bone in &model.bones {
@@ -272,6 +283,14 @@ pub fn fighting(model: &ModelDef, picture: &Rgba) -> Option<Fight> {
                             found.bone.clone_from(&bone.name);
                         }
                         found.cubes.extend([a.number, b.number]);
+                        let size = |f: &Flat| (f.high[0] - f.low[0]) * (f.high[1] - f.low[1]);
+                        let (a_first, numbers) = (size(a) < size(b) - 1e-9, (a.number, b.number));
+                        let later = numbers.0 > numbers.1 && size(a) <= size(b) + 1e-9;
+                        found.order.push(if a_first || later {
+                            numbers
+                        } else {
+                            (numbers.1, numbers.0)
+                        });
                     }
                 }
             }
@@ -384,6 +403,11 @@ mod tests {
         let f = fighting(&model(vec![red.clone(), blue.clone()]), &p).expect("they fight");
         assert_eq!((f.cubes.clone(), f.bone.as_str()), (vec![0, 1], "body"));
         assert_eq!(f.pairs, 4, "up, down, north and south");
+        assert_eq!(f.order, [(1, 0); 4], "alike: the later one in front");
+        // a detail painted on something larger goes in front of it, wherever it is written
+        let small = cube([1.0, 1.0, 0.0], [2.0, 2.0, 1.0], [16.0, 0.0]);
+        let f = fighting(&model(vec![small, red.clone()]), &p).expect("they fight");
+        assert_eq!(f.order, [(0, 1)]);
 
         // the same colour: nobody can tell which is in front
         let same = cube([2.0, 0.0, 0.0], [4.0, 4.0, 4.0], [0.0, 8.0]);

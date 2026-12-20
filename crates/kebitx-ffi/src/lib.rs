@@ -23,6 +23,7 @@
 //! char*       kebitx_gallery(path, progress, user); // every model and texture, to look at
 //! void*       kebitx_view_open(const char* view);   // one of them, or what a finding points at
 //! void        kebitx_view_draw(v, flat, turn, tilt, zoom, ground, pixels, w, h);
+//! void        kebitx_view_slide(v, turn, tilt, zoom, right, down, w, h);
 //! char*       kebitx_view_animations(const void* v); // what can move it
 //! void        kebitx_view_put(v, animation, seconds); // as one of them puts it at a moment
 //! char*       kebitx_view_asks(const void* v); // what can be said of it: is it sneaking?
@@ -64,7 +65,7 @@ use kebitx_java::modset::Progress;
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// The engine version, as a NUL-terminated string that lives as long as the
 /// program. Never free it.
@@ -147,6 +148,49 @@ pub unsafe extern "C" fn kebitx_repair_plan(path: *const c_char) -> *mut c_char 
     unsafe { call(path, repair::plan_json) }
 }
 
+/// The same preview, of some repairs only: their keys as a report's causes give them, one per
+/// line. Its `fingerprint` applies those and no other.
+///
+/// # Safety
+/// `path` and `keys` as the `path` of `kebitx_report`.
+#[no_mangle]
+pub unsafe extern "C" fn kebitx_repair_plan_of(
+    path: *const c_char,
+    keys: *const c_char,
+) -> *mut c_char {
+    // SAFETY: passed on with the caller's guarantee.
+    let (path, keys) = unsafe { (text_of(path), text_of(keys)) };
+    let (Some(path), Some(keys)) = (path, keys) else {
+        return std::ptr::null_mut();
+    };
+    out(catch_unwind(|| {
+        repair::plan_of(Path::new(&path), Some(&keys))
+    }))
+}
+
+/// Opens the view of a finding as it would be seen once repaired. `path` is what was analysed,
+/// and `keys` and `view` are its cause's. As `kebitx_view_open`; nothing of the pack is written.
+///
+/// # Safety
+/// `path`, `keys` and `view` as the `path` of `kebitx_report`, and `what` as in `kebitx_view_open`.
+#[no_mangle]
+pub unsafe extern "C" fn kebitx_repair_view(
+    path: *const c_char,
+    keys: *const c_char,
+    view: *const c_char,
+    what: *mut c_int,
+) -> *mut View {
+    // SAFETY: passed on with the caller's guarantee.
+    let (path, keys, view) = unsafe { (text_of(path), text_of(keys), text_of(view)) };
+    let (Some(path), Some(keys), Some(view)) = (path, keys, view) else {
+        return std::ptr::null_mut();
+    };
+    let keys: Vec<String> = keys.lines().map(str::to_string).collect();
+    let opened = catch_unwind(|| visual::repaired(Path::new(&path), &keys, &view));
+    // SAFETY: passed on with the caller's guarantee.
+    unsafe { handed(opened.ok().flatten(), what) }
+}
+
 /// Applies a repair if it still is what the preview with `fingerprint` showed:
 /// a JSON report with `kept` and, when kept, `backup`.
 ///
@@ -178,8 +222,8 @@ pub unsafe extern "C" fn kebitx_repair_undo(backup: *const c_char) -> *mut c_cha
 }
 
 /// The packs, worlds and mods folders on this computer: a JSON report with one
-/// note per place, as `what\tname\tpath`, and after them `\t\tview` when it has a
-/// picture, for `kebitx_view_open`. A `what` of `Shortcut` is a game folder
+/// note per place, as `what\tname\tpath\tmore\tview`: `more` is how long ago a world was played,
+/// and `view` its picture, for `kebitx_view_open`; what it does not have is empty, or not there. A `what` of `Shortcut` is a game folder
 /// to browse from, not to analyse. NULL if the engine panicked.
 #[no_mangle]
 pub extern "C" fn kebitx_places() -> *mut c_char {
@@ -373,7 +417,17 @@ pub unsafe extern "C" fn kebitx_view_open(view: *const c_char, what: *mut c_int)
             View::open(&key)
         }
     };
-    let Ok(Some(view)) = catch_unwind(open) else {
+    let opened = catch_unwind(open).ok().flatten();
+    // SAFETY: passed on with the caller's guarantee.
+    unsafe { handed(opened, what) }
+}
+
+/// A view for who asked for it, told what there is in it.
+///
+/// # Safety
+/// `what` as in `kebitx_view_open`.
+unsafe fn handed(opened: Option<View>, what: *mut c_int) -> *mut View {
+    let Some(view) = opened else {
         return std::ptr::null_mut();
     };
     if !what.is_null() {
@@ -486,6 +540,40 @@ pub unsafe extern "C" fn kebitx_view_draw(
             view.draw_model(camera, ground, w, out);
         }
     }));
+}
+
+/// Moves the model on its picture by `right` and `down` pixels, as it is drawn in `w` by `h` with
+/// the same `turn`, `tilt` and `zoom`; from then on it is drawn there, and turned around what is in
+/// the middle. With `w` or `h` 0, its own middle is in the middle again.
+///
+/// # Safety
+/// `v` as in `kebitx_view_draw`, which must not be drawing it.
+#[no_mangle]
+pub unsafe extern "C" fn kebitx_view_slide(
+    v: *mut View,
+    turn: f64,
+    tilt: f64,
+    zoom: f64,
+    right: f64,
+    down: f64,
+    w: c_int,
+    h: c_int,
+) {
+    // SAFETY: the caller guarantees it, or it is NULL.
+    let Some(view) = (unsafe { v.as_mut() }) else {
+        return;
+    };
+    if w <= 0 || h <= 0 {
+        view.center();
+    } else {
+        view.slide(
+            Camera { turn, tilt, zoom },
+            right,
+            down,
+            w as usize,
+            h as usize,
+        );
+    }
 }
 
 /// Ends with a view. NULL is accepted and ignored.
@@ -641,29 +729,31 @@ fn nothing_report(root: &Path) -> String {
     .json(root)
 }
 
-/// `seen`, if it is asked for, gets what looks wrong in models and textures.
-fn bedrock_json(
-    root: &Path,
-    go: Progress,
-    seen: Option<&mut Vec<visual::Sight>>,
-) -> Result<String, Stopped> {
+/// What looks wrong in models and textures, and the key of everything that can be repaired.
+#[derive(Default)]
+struct Seen {
+    sights: Vec<visual::Sight>,
+    repairs: Vec<String>,
+    /// In words, when an add-on has its two halves here, or when one is not.
+    joined: Vec<String>,
+}
+
+/// `seen`, if it is asked for, gets what looks wrong.
+fn bedrock_json(root: &Path, go: Progress, seen: Option<&mut Seen>) -> Result<String, Stopped> {
     if !root.is_dir() {
         return Err(Stopped::NotAFolder);
     }
     if !go(tr("Reading the game"), 0, 5) {
         return Err(Stopped::Cancelled);
     }
-    let catalog = VanillaCatalog::discover().unwrap_or_else(VanillaCatalog::empty);
+    let catalog = Arc::new(VanillaCatalog::discover().unwrap_or_else(VanillaCatalog::empty));
     let is_world = is_world(root);
     let single = !is_world && (is_resource_pack(root) || resource_packs_in(root).is_empty());
     if !go(tr("Checking references"), 1, 5) {
         return Err(Stopped::Cancelled);
     }
-    let reports = if single {
-        vec![(String::new(), analyze_with(root, &catalog))]
-    } else {
-        analyze_world_all(root, &catalog)
-    };
+    // every stage reads the same files: each is read once
+    let _kept = kebitx_core::snapshot::Kept::now();
     let packs = if single {
         vec![pack_at(root)]
     } else {
@@ -674,23 +764,72 @@ fn bedrock_json(
     } else {
         parse_version(&catalog.version)
     };
-    if !go(tr("Checking compatibility"), 2, 5) {
-        return Err(Stopped::Cancelled);
-    }
-    let compat_errors = if single {
-        0
-    } else {
-        check_world(root, game).errors()
-    };
-
-    if !go(tr("Looking for unused files"), 3, 5) {
-        return Err(Stopped::Cancelled);
-    }
-    if let Some(seen) = seen {
-        if !go(tr("Checking models and textures"), 4, 5) {
-            return Err(Stopped::Cancelled);
+    // all at once, and told one after another
+    let with_looks = seen.is_some();
+    let stages = std::thread::scope(|s| {
+        let compat = s.spawn(|| match single {
+            true => 0,
+            false => check_world(root, game).errors(),
+        });
+        let unused = s.spawn(|| unused_asset::run(&packs, &catalog).unused.len());
+        let looks = s.spawn(|| {
+            with_looks.then(|| {
+                let (packs, catalog) = (packs.clone(), Arc::clone(&catalog));
+                visual::Findings::of(root, packs, catalog, Vec::new())
+            })
+        });
+        let reports = if single {
+            vec![(String::new(), analyze_with(root, &catalog))]
+        } else {
+            analyze_world_all(root, &catalog)
+        };
+        // a panic in one is a bug: it goes on here, and nothing is quietly left out
+        fn of<T>(handle: std::thread::ScopedJoinHandle<T>) -> T {
+            handle
+                .join()
+                .unwrap_or_else(|e| std::panic::resume_unwind(e))
         }
-        *seen = visual::sights(&packs, &catalog);
+        if !go(tr("Checking compatibility"), 2, 5) {
+            return None;
+        }
+        let compat = of(compat);
+        if !go(tr("Looking for unused files"), 3, 5) {
+            return None;
+        }
+        let unused = of(unused);
+        if with_looks && !go(tr("Checking models and textures"), 4, 5) {
+            return None;
+        }
+        Some((reports, compat, unused, of(looks)))
+    });
+    let Some((reports, compat_errors, unused_assets, looks)) = stages else {
+        return Err(Stopped::Cancelled);
+    };
+    if let (Some(seen), Some(mut found)) = (seen, looks) {
+        let issues = reports.iter().flat_map(|(_, r)| &r.issues).cloned();
+        found.missing = issues.collect();
+        let (sights, repairs) = visual::sights(&found);
+        let mut joined = Vec::new();
+        if single && found.joined.is_whole() {
+            let others: Vec<String> = found.joined.packs[1..].to_vec();
+            joined.push(tf("Checked together with: {0}", &[&others.join(", ")]));
+        }
+        if found.joined.is_whole() {
+            joined.push(tf("Joined between packs: {0}", &[&found.joined.joined]));
+            joined.push(tf("Not joined: {0}", &[&found.joined.loose.len()]));
+        }
+        if found.joined.away > 0 {
+            joined.push(tf(
+                "Packs it needs that are not here: {0}",
+                &[&found.joined.away],
+            ));
+        }
+        found.keep();
+        *seen = Seen {
+            sights,
+            repairs: repairs.repairs.into_iter().map(|r| r.key).collect(),
+            joined,
+        };
     }
     let num = |n: usize| Json::Num(n as f64);
     let s = |v: &str| Json::Str(v.to_string());
@@ -764,10 +903,7 @@ fn bedrock_json(
         ("behavior_refs", num(behavior_refs)),
         ("behavior_unverified", num(behavior_unverified)),
         ("compat_errors", num(compat_errors)),
-        (
-            "unused_assets",
-            num(unused_asset::run(&packs, &catalog).unused.len()),
-        ),
+        ("unused_assets", num(unused_assets)),
         ("issues", Json::Arr(issues)),
     ]);
     Ok(json::to_string(&report))
@@ -1021,7 +1157,7 @@ fn bedrock_report(root: &Path, go: Progress) -> Option<String> {
     if holds_nothing(root) {
         return Some(nothing_report(root));
     }
-    let mut seen = Vec::new();
+    let mut seen = Seen::default();
     let report = match bedrock_json(root, go, Some(&mut seen)) {
         Ok(report) => json::parse(&report).ok()?,
         Err(Stopped::Cancelled) => return Some(cancelled(root)),
@@ -1096,12 +1232,19 @@ fn bedrock_report(root: &Path, go: Progress) -> Option<String> {
             .into_iter()
             .map(|k| {
                 let list = &owners[&k];
+                // nothing to see, but maybe a repair
+                let of_it = |r: &&String| {
+                    let (kind, name) = r.split_once("::").unwrap_or_default();
+                    !name.is_empty() && k.0 == format!("{} {name}", kind_name(kind))
+                };
+                let repair = seen.repairs.iter().find(of_it);
                 Json::Str(format!(
-                    "{}\t{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}\t\t{}",
                     list.len(),
                     k.0,
                     k.1,
-                    list.join("\n")
+                    list.join("\n"),
+                    repair.map_or("", String::as_str)
                 ))
             })
             .collect()
@@ -1120,7 +1263,7 @@ fn bedrock_report(root: &Path, go: Progress) -> Option<String> {
     let game = text(&report, "game_version");
     let mode = text(&report, "mode");
     // nothing was checked, and that is no verdict either
-    let unchecked = if !problems.is_empty() || !dead.is_empty() || !seen.is_empty() {
+    let unchecked = if !problems.is_empty() || !dead.is_empty() || !seen.sights.is_empty() {
         None
     } else if mode == "world" && count("packs") == 0 {
         Some((
@@ -1159,7 +1302,8 @@ fn bedrock_report(root: &Path, go: Progress) -> Option<String> {
         return Some(lines.json(root));
     }
     let lines_seen = |note: bool, cause: bool| -> Vec<String> {
-        seen.iter()
+        seen.sights
+            .iter()
             .filter(|s| s.note == note)
             .flat_map(|s| {
                 if cause {
@@ -1179,7 +1323,7 @@ fn bedrock_report(root: &Path, go: Progress) -> Option<String> {
         })
         .to_string(),
         broken: problems.len(),
-        summary: vec![
+        summary: [
             if game.is_empty() {
                 tr("Game: not installed, so references to it were not checked").to_string()
             } else {
@@ -1192,7 +1336,11 @@ fn bedrock_report(root: &Path, go: Progress) -> Option<String> {
             tf("Case mismatches: {0}", &[&count("case_mismatches")]),
             tf("Compatibility errors: {0}", &[&count("compat_errors")]),
             tf("Unused assets: {0}", &[&count("unused_assets")]),
-        ],
+            tf("Can be repaired here: {0}", &[&seen.repairs.len()]),
+        ]
+        .into_iter()
+        .chain(std::mem::take(&mut seen.joined))
+        .collect(),
         problems,
         notes: lines_seen(true, false),
         extra: {
@@ -1205,6 +1353,10 @@ fn bedrock_report(root: &Path, go: Progress) -> Option<String> {
                 ("looks".to_string(), list(lines_seen(false, false))),
                 ("look_causes".to_string(), list(lines_seen(false, true))),
                 ("note_causes".to_string(), list(lines_seen(true, true))),
+                (
+                    "repairable".to_string(),
+                    Json::Bool(!seen.repairs.is_empty() || count("case_mismatches") > 0),
+                ),
                 ("gallery".to_string(), Json::Bool(visual::has_any(&packs))),
                 (
                     "dead".to_string(),

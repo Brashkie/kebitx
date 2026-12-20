@@ -17,11 +17,13 @@
 //!    result is strictly better — nothing worse, something better — every
 //!    change is rolled back.
 //! 5. **Only what is proved.** References whose case differs from the file
-//!    on disk (they break on Android/iOS), and — only when asked — deleting
+//!    on disk (they break on Android/iOS); what is seen wrong in models and images, when the
+//!    same check finds it right afterwards (`looks`); and — only when asked — deleting
 //!    files the orphan pass proved unused.
 #![forbid(unsafe_code)]
 
 pub mod apply;
+pub mod looks;
 pub mod plan;
 pub mod score;
 

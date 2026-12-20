@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct Watch;
+
 typedef enum { PICK_FOLDER, PICK_FILE, PICK_SAVE } PickKind;
 
 /* What the window asks of the system. */
@@ -37,6 +39,7 @@ typedef struct {
      * `places` are two folders of the game, or NULL; a file to save has a name and an extension */
     int (*pick)(PickKind what, const char *title, const char *accept, const char *name, const char *extension, const char *const places[2], char *out, size_t room);
     int (*whole)(const char *path, char *out, size_t room); /* a path from the root; 0 if it could */
+    int (*watch)(struct Watch *out); /* what the computer is doing, from a thread of its own: see watch.h */
 } System;
 
 enum { KEY_NONE, KEY_ENTER, KEY_ESCAPE, KEY_TAB, KEY_BACK, KEY_DELETE, KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_PAGE_UP, KEY_PAGE_DOWN, KEY_HOME, KEY_END, KEY_F5, KEY_LETTER, KEY_FRONT /* to the first screen */ };
@@ -75,7 +78,11 @@ void ui_mouse_move(int x, int y);
 void ui_mouse_down(int x, int y, uint32_t time);
 /* What was pulled (a selection, the list's bar) is let go. */
 void ui_mouse_up(int x, int y);
-typedef enum { CURSOR_ARROW, CURSOR_HAND, CURSOR_TEXT } UiCursor;
+/* The mouse's other buttons: what is seen at that place is moved with it until `ui_mouse_up`; 0 if nothing is. */
+int ui_grab(int x, int y);
+/* Two fingers, their middle and how far apart they are: they move what is seen and bring it nearer. */
+void ui_pinch(int x, int y, double wide, int first);
+typedef enum { CURSOR_ARROW, CURSOR_HAND, CURSOR_TEXT, CURSOR_MOVE } UiCursor;
 UiCursor ui_cursor(void);
 void ui_wheel(int x, int y, int steps);
 /* A finger: put down, moved, lifted. A tap is a click; what is dragged scrolls, and goes on a little. */

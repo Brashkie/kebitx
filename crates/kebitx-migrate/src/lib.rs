@@ -23,6 +23,7 @@ pub mod kept;
 pub mod lang;
 pub mod learned;
 pub mod loot;
+pub mod meant;
 pub mod models;
 pub mod names;
 pub mod placed;

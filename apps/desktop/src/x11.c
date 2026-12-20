@@ -38,6 +38,7 @@
 
 #include "draw.h"
 #include "ui.h"
+#include "watch.h"
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -805,10 +806,11 @@ static void on_event(const u8 *e) {
         app.time = get32(e + 4);
         if (e[1] == 1) ui_mouse_down(x, y, app.time);
         else if (e[1] == 4 || e[1] == 5) ui_wheel(x, y, e[1] == 4 ? -1 : 1);
+        else if ((e[1] == 2 || e[1] == 3) && ui_grab(x, y)) break;
         else if (e[1] == 2) ask_selection(1, app.atom_utf8, app.time); /* the middle button pastes what is selected */
         break;
     case 5:
-        if (e[1] == 1) ui_mouse_up(x, y);
+        if (e[1] >= 1 && e[1] <= 3) ui_mouse_up(x, y);
         break;
     case 6: ui_mouse_move(x, y); break;
     case 12: app.exposed = 1; break;
@@ -998,7 +1000,7 @@ int main(int argc, char **argv) {
     if (config && *config) snprintf(settings, sizeof(settings), "%s/kebitx", config);
     else if (home) snprintf(settings, sizeof(settings), "%s/.config/kebitx", home);
     app.engine = load_engine();
-    const System system = {symbol, start, post, list, show, copy, paste, home ? home : "/", settings[0] && !app.capture_to ? settings : NULL, make_folder, 0, NULL, NULL};
+    const System system = {symbol, start, post, list, show, copy, paste, home ? home : "/", settings[0] && !app.capture_to ? settings : NULL, make_folder, .watch = watch_read};
     app.running = 1;
     app.exposed = 1;
     if (ui_start(&system, language(), scale) != 0 && app.capture_to) return 2;

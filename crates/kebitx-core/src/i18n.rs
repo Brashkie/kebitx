@@ -154,6 +154,7 @@ mod tests {
             ("crates/kebitx-ffi/src/project.rs", "tr(\""),
             ("crates/kebitx-ffi/src/package.rs", "tf(\""),
             ("crates/kebitx-ffi/src/package.rs", "tr(\""),
+            ("crates/kebitx-repair/src/looks.rs", "tf("),
             ("crates/kebitx-ffi/src/visual.rs", "tf("),
             ("crates/kebitx-ffi/src/visual.rs", "tr(\""),
             ("apps/desktop/src/win32.c", "ui_tr(\""),

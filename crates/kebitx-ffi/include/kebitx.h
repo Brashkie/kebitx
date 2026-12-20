@@ -33,7 +33,9 @@ char *kebitx_analyze(const char *path);
  *     "dead": [ line ] }
  *
  * Bedrock reports also group them: "problem_causes" and "dead_causes" have one
- * line per thing to fix, as "count\twhat\tfix\tplaces", the places one per line.
+ * line per thing to fix, as "count\twhat\tfix\tplaces\tview\trepairs", the places one per line;
+ * what there is to see of it, and the keys of its repairs, may be empty. "repairable" says
+ * whether there is any repair.
  *
  * "broken" counts what is proven broken; "notes" is information only; "dead",
  * only for Bedrock, names what does not exist where that part just does nothing. With
@@ -55,10 +57,15 @@ typedef int (*kebitx_progress)(const char *stage, unsigned done, unsigned total,
  * steps: a mod in a mods folder, or a stage elsewhere. */
 char *kebitx_report_with_progress(const char *path, kebitx_progress progress, void *user);
 
-/* The preview of a repair: the safe fixes only (wrong case in a Bedrock pack or
- * world, duplicate jars in a Java mods folder). Writes nothing. A report whose
- * "problems" are the changes, with the "fingerprint" to apply them. */
+/* The preview of a repair: the safe fixes only (wrong case and what is seen wrong in a
+ * Bedrock pack or world, duplicate jars in a Java mods folder). Writes nothing. A report
+ * whose "problems" are the changes, with the "fingerprint" to apply them; for Bedrock,
+ * "problem_causes" has each as a cause of kebitx_report: its view is of what is wrong. */
 char *kebitx_repair_plan(const char *path);
+
+/* The same, of some repairs only: the last part of a cause of kebitx_report, their keys, one
+ * per line. Its fingerprint applies those and no other. */
+char *kebitx_repair_plan_of(const char *path, const char *keys);
 
 /* Applies the repair if it still is what the preview with this fingerprint
  * showed. Every file is backed up first, and the result stays only if it is
@@ -70,8 +77,9 @@ char *kebitx_repair_apply(const char *path, const char *fingerprint);
 char *kebitx_repair_undo(const char *backup);
 
 /* What can be given a verdict on this computer, so nobody has to know where the
- * game keeps it: a report with one note per place, as "what\tname\tpath", and
- * after them "\t\tview" when it has a picture, for kebitx_view_open. A what
+ * game keeps it: a report with one note per place, as
+ * "what\tname\tpath\tmore\tview": how long ago a world was played, and its
+ * picture, for kebitx_view_open; what it has not is empty, or not there. A what
  * of "Shortcut" is a game folder to browse from, not to analyse. */
 char *kebitx_places(void);
 
@@ -119,6 +127,13 @@ typedef struct kebitx_view kebitx_view;
 kebitx_view *kebitx_view_open(const char *view, int *what);
 void kebitx_view_draw(const kebitx_view *v, int flat, double turn, double tilt, double zoom,
                       unsigned ground, unsigned *pixels, int w, int h);
+/* The view of a finding as it would be seen once repaired: path is what was analysed, keys and view
+ * the last two parts of its cause. As kebitx_view_open. Nothing of the pack is written. */
+kebitx_view *kebitx_repair_view(const char *path, const char *keys, const char *view, int *what);
+
+/* Moves the model on its picture by so many pixels, as it is drawn in w by h with the same turn, tilt and zoom: from
+ * then on it is drawn there, and turned around what is in the middle. With w or h 0, its own middle is there again. */
+void kebitx_view_slide(kebitx_view *v, double turn, double tilt, double zoom, double right, double down, int w, int h);
 
 /* What can move it, a line each: "name\tseconds\trepeats\twalks\tneeds". 0 seconds: it has no end. repeats, and
  * walks (it is of one who walks), are 0 or 1 (and see below); needs is what only the game knows and counts as 0 here, with

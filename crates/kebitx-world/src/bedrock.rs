@@ -7,6 +7,7 @@
 //! What is not understood is counted as such: a format it does not know is never
 //! taken for an empty chunk.
 
+use crate::biomes::{read_bedrock, Biomes};
 use crate::leveldb::{Damage, Db};
 use kebitx_core::filesystem::read_limited;
 use kebitx_core::nbt::{compound_end, parse_level_dat, read_compound, Nbt};
@@ -26,6 +27,8 @@ pub const AIR: [&str; 4] = [
 const TAG_BLOCK_ENTITIES: u8 = 49;
 const TAG_ENTITIES: u8 = 50;
 const TAG_SUBCHUNK: u8 = 47;
+/// A chunk's heights and, after them, its biomes.
+const TAG_DATA_3D: u8 = 43;
 /// What a chunk's tag can be: anything else with the same shape is not a chunk.
 const CHUNK_TAGS: std::ops::RangeInclusive<u8> = 43..=65;
 const OLD_VERSION_TAG: u8 = 118;
@@ -448,16 +451,13 @@ fn encode_layer(out: &mut Vec<u8>, palette: &[Nbt], indices: &[u16]) {
         .unwrap_or(16);
     out.push((bits << 1) as u8);
     if let Some(per_word) = 32usize.checked_div(bits) {
-        for word in 0..SUBCHUNK_BLOCKS.div_ceil(per_word) {
-            let mut w = 0u32;
-            for slot in 0..per_word {
-                let i = word * per_word + slot;
-                if let Some(index) = indices.get(i).filter(|_| i < SUBCHUNK_BLOCKS) {
-                    w |= u32::from(*index) << (slot * bits);
-                }
-            }
-            out.extend_from_slice(&w.to_le_bytes());
+        let end = out.len() + SUBCHUNK_BLOCKS.div_ceil(per_word) * 4;
+        for some in indices[..indices.len().min(SUBCHUNK_BLOCKS)].chunks(per_word) {
+            let last_first = some.iter().rev();
+            let word = last_first.fold(0u32, |w, i| w << bits | u32::from(*i));
+            out.extend_from_slice(&word.to_le_bytes());
         }
+        out.resize(end, 0);
     }
     out.extend_from_slice(&(palette.len() as i32).to_le_bytes());
     for entry in palette {
@@ -567,21 +567,79 @@ pub fn scan(
 /// What [`scan_parts`] makes of a chunk part, on any core: what [`PartVisit`] is told.
 pub type PartWork<'a, T> = dyn Fn(i32, i32, i8, i32, &Layer) -> T + Sync + 'a;
 
+/// What [`scan_parts`] tells of a chunk's biomes: its dimension, x, z, and each part's, from the
+/// lowest.
+pub type BiomesVisit<'a> = dyn FnMut(i32, i32, i32, Vec<Biomes<u32>>) + 'a;
+
 /// [`scan`] on every core: `work` reads each chunk part on one of them, and `part` is given what
-/// it made of each, in the order `scan` tells them, on this one.
+/// it made of each, in the order `scan` tells them, on this one. `biomes`, if they are wanted.
 pub fn scan_parts<T: Send>(
     world_dir: &Path,
     step: &mut dyn FnMut(usize, usize) -> bool,
     work: &PartWork<T>,
     part: &mut dyn FnMut(T),
+    biomes: Option<&mut BiomesVisit>,
     block_entity: &mut RecordVisit,
     actor: &mut RecordVisit,
 ) -> Result<bool, String> {
     let mut db = Db::open(&world_dir.join("db"))?;
+    let all = 0..=u8::MAX;
+    Ok(scan_some(
+        &mut db,
+        all,
+        step,
+        work,
+        part,
+        biomes,
+        block_entity,
+        actor,
+    ))
+}
+
+/// How many parts a world can be gone through in: see [`scan_band`].
+pub const BANDS: u8 = 8;
+
+/// The band a chunk is in. A key begins with the lowest byte of its chunk's x, so those of a band are
+/// together in the database; and 32 chunks wide, they are whole regions of Java.
+pub fn band_of(chunk_x: i32) -> u8 {
+    (chunk_x & 255) as u8 / (u8::MAX / BANDS + 1)
+}
+
+/// [`scan_parts`] for one of a world's [`BANDS`]: each thing is in one and no other.
+#[allow(clippy::too_many_arguments)]
+pub fn scan_band<T: Send>(
+    db: &mut Db,
+    band: u8,
+    step: &mut dyn FnMut(usize, usize) -> bool,
+    work: &PartWork<T>,
+    part: &mut dyn FnMut(T),
+    biomes: Option<&mut BiomesVisit>,
+    block_entity: &mut RecordVisit,
+    actor: &mut RecordVisit,
+) -> bool {
+    let wide = u8::MAX / BANDS + 1;
+    let first = band * wide..=band * wide + (wide - 1);
+    scan_some(db, first, step, work, part, biomes, block_entity, actor)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_some<T: Send>(
+    db: &mut Db,
+    first: std::ops::RangeInclusive<u8>,
+    step: &mut dyn FnMut(usize, usize) -> bool,
+    work: &PartWork<T>,
+    part: &mut dyn FnMut(T),
+    mut biomes: Option<&mut BiomesVisit>,
+    block_entity: &mut RecordVisit,
+    actor: &mut RecordVisit,
+) -> bool {
     let mut records = Records::default();
-    let finished = db.map_live(
+    let with_biomes = biomes.is_some();
+    let finished = db.map_some(
+        first,
         &|live| {
             let (mut parts, mut here) = (Vec::new(), Records::default());
+            let mut columns = Vec::new();
             for (key, value) in live {
                 match classify(key) {
                     Key::Chunk { x, z, dim, tag } if is_part(key, tag) => {
@@ -589,19 +647,29 @@ pub fn scan_parts<T: Send>(
                             parts.push(work(dim, x, key[key.len() - 1] as i8, z, &layer));
                         }
                     }
+                    Key::Chunk { x, z, dim, tag } if tag == TAG_DATA_3D => {
+                        if let Some(b) = with_biomes.then(|| read_bedrock(value)).flatten() {
+                            columns.push((dim, x, z, b));
+                        }
+                    }
                     kind => here.read(key, &kind, value),
                 }
             }
-            (parts, here)
+            (parts, here, columns)
         },
-        &mut |(parts, here)| {
+        &mut |(parts, here, columns)| {
             parts.into_iter().for_each(&mut *part);
+            if let Some(biomes) = &mut biomes {
+                for (dim, x, z, column) in columns {
+                    biomes(dim, x, z, column);
+                }
+            }
             records.add(here);
         },
         step,
     );
     records.tell(block_entity, actor);
-    Ok(finished)
+    finished
 }
 
 /// A part's key has one more byte than a chunk's own.

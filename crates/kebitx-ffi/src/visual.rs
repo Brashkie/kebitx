@@ -2,6 +2,7 @@
 //! drawn for the window.
 
 use crate::{cancelled, Lines};
+use kebitx_core::connect::{self, Connections, Loose, LooseEnd};
 use kebitx_core::explain::{self, Confidence};
 use kebitx_core::filesystem::{all_files, asset_stem, discover_models};
 use kebitx_core::graphics::{self, GraphicsIssue};
@@ -12,12 +13,16 @@ use kebitx_core::manifest::{pack_at, world_packs, Pack, PackKind};
 use kebitx_core::optimize::{self, OptIssue};
 use kebitx_core::par::par_map;
 use kebitx_core::parser::model::{parse_models, ModelDef};
+use kebitx_core::report::Issue;
 use kebitx_core::vanilla::files::map_files;
 use kebitx_core::vanilla::VanillaCatalog;
-use kebitx_core::view::{image_key, model_key, moving_key, painted};
+use kebitx_core::view::{image_key, model_key, moving_key, painted, View};
 use kebitx_java::modset::Progress;
+use kebitx_repair::looks::{key_of, key_of_size, of_findings, Found, Looks};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Something that looks wrong, or that explains how something looks.
 pub(crate) struct Sight {
@@ -31,19 +36,125 @@ pub(crate) struct Sight {
     pub(crate) places: Vec<String>,
     /// What to show of it, for `kebitx_view_open`; or nothing.
     pub(crate) view: String,
+    /// The repairs there are for it, by key.
+    pub(crate) repairs: Vec<String>,
+}
+
+/// What was found in some packs, kept to work out its repairs.
+pub(crate) struct Findings {
+    root: PathBuf,
+    packs: Vec<Pack>,
+    catalog: Arc<VanillaCatalog>,
+    drawn: Vec<GraphicsIssue>,
+    images: HashMap<String, PathBuf>,
+    heavy: Vec<OptIssue>,
+    pub(crate) missing: Vec<Issue>,
+    /// What goes from a pack to its partners.
+    pub(crate) joined: Connections,
+}
+
+/// The last ones: who looks at a finding repaired is looking at that report.
+static LAST: Mutex<Option<Findings>> = Mutex::new(None);
+
+impl Findings {
+    pub(crate) fn of(
+        root: &Path,
+        packs: Vec<Pack>,
+        catalog: Arc<VanillaCatalog>,
+        missing: Vec<Issue>,
+    ) -> Findings {
+        let (drawn, heavy) = std::thread::scope(|s| {
+            let heavy = s.spawn(|| optimize::run(&packs));
+            (graphics::check(&packs, &catalog), heavy.join())
+        });
+        Findings {
+            joined: connect::check(&packs, &catalog),
+            root: root.to_path_buf(),
+            drawn: drawn.issues,
+            images: drawn.images,
+            heavy: heavy.map(|r| r.issues).unwrap_or_default(),
+            packs,
+            catalog,
+            missing,
+        }
+    }
+
+    /// Everything a pack or a world has, found now.
+    pub(crate) fn now(root: &Path, catalog: Arc<VanillaCatalog>) -> Findings {
+        let missing = if kebitx_core::analyze::is_world(root) {
+            kebitx_core::analyze::analyze_world_all(root, &catalog)
+        } else {
+            vec![(
+                String::new(),
+                kebitx_core::analyze::analyze_with(root, &catalog),
+            )]
+        };
+        let missing = missing.into_iter().flat_map(|(_, r)| r.issues).collect();
+        Findings::of(root, packs_of(root), catalog, missing)
+    }
+
+    pub(crate) fn repairs(&self, only: Option<&[String]>) -> Looks {
+        let found = Found {
+            drawn: &self.drawn,
+            heavy: &self.heavy,
+            missing: &self.missing,
+        };
+        of_findings(&self.root, &self.packs, &self.catalog, &found, only)
+    }
+
+    /// Kept for whoever asks to see one of them repaired.
+    pub(crate) fn keep(self) {
+        *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some(self);
+    }
+}
+
+/// A finding's view, as it would be once repaired by those keys. What the repair would write
+/// goes to a folder of its own for as long as it takes to open.
+pub(crate) fn repaired(root: &Path, keys: &[String], view: &str) -> Option<View> {
+    let last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let files = match last.as_ref().filter(|f| f.root == root) {
+        Some(found) => found.repairs(Some(keys)).files,
+        None => {
+            let catalog = VanillaCatalog::discover().unwrap_or_else(VanillaCatalog::empty);
+            Findings::now(root, Arc::new(catalog))
+                .repairs(Some(keys))
+                .files
+        }
+    };
+    drop(last);
+    static NUMBER: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "kebitx-seen-{}-{}",
+        std::process::id(),
+        NUMBER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).ok()?;
+    let mut key = view.to_string();
+    for (i, (file, bytes)) in files.iter().enumerate() {
+        let name = file.file_name()?.to_string_lossy().to_string();
+        let to = dir.join(format!("{i}-{name}"));
+        if std::fs::write(&to, bytes).is_ok() {
+            key = key.replace(&file.display().to_string(), &to.display().to_string());
+        }
+    }
+    let opened = (key != view).then(|| View::open(&key)).flatten();
+    let _ = std::fs::remove_dir_all(&dir);
+    opened
 }
 
 impl Sight {
-    /// As the window reads a cause: how many, what, how to fix it, what it touches, what to show.
+    /// As the window reads a cause: how many, what, how to fix it, what it touches, what to show, and
+    /// the keys of its repairs.
     pub(crate) fn cause(&self) -> String {
         let clean = |s: &str| s.replace(['\t', '\n'], " ");
         format!(
-            "{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}",
             self.lines.len(),
             clean(&self.what),
             clean(&self.fix),
             self.places.join("\n").replace('\t', " "),
-            clean(&self.view)
+            clean(&self.view),
+            self.repairs.join("\n")
         )
     }
 
@@ -59,23 +170,33 @@ impl Sight {
             fix,
             places,
             view,
+            repairs: Vec::new(),
         }
+    }
+
+    fn repaired_by(mut self, key: Option<String>, there: &HashSet<String>) -> Sight {
+        self.repairs.extend(key.filter(|k| there.contains(k)));
+        self
     }
 }
 
-/// Everything seen in these packs, the surest first.
-pub(crate) fn sights(packs: &[Pack], catalog: &VanillaCatalog) -> Vec<Sight> {
-    let (drawn, heavy) = std::thread::scope(|s| {
-        let heavy = s.spawn(|| optimize::run(packs));
-        (graphics::check(packs, catalog), heavy.join())
-    });
-    let mut out: Vec<(Confidence, Sight)> = drawn
-        .issues
+/// Everything seen in these packs, the surest first; and what can be repaired of all that was found.
+pub(crate) fn sights(f: &Findings) -> (Vec<Sight>, Looks) {
+    let repairs = f.repairs(None);
+    let there: HashSet<String> = repairs.repairs.iter().map(|r| r.key.clone()).collect();
+    let mut out: Vec<(Confidence, Sight)> = f
+        .drawn
         .iter()
-        .map(|i| of_graphics(i, &drawn.images))
+        .map(|i| {
+            let (confidence, s) = of_graphics(i, &f.images);
+            (confidence, s.repaired_by(key_of(i), &there))
+        })
         .collect();
-    let heavy = heavy.map(|r| r.issues).unwrap_or_default();
-    out.extend(heavy.iter().map(|i| of_size(packs, i)));
+    out.extend(f.heavy.iter().map(|i| {
+        let (confidence, s) = of_size(&f.packs, i);
+        (confidence, s.repaired_by(key_of_size(i), &there))
+    }));
+    out.extend(f.joined.loose.iter().map(of_loose));
     out.sort_by_key(|(confidence, s)| (s.note, *confidence));
     // the same thing seen in many places is one thing to fix
     let mut kept: Vec<Sight> = Vec::new();
@@ -90,6 +211,7 @@ pub(crate) fn sights(packs: &[Pack], catalog: &VanillaCatalog) -> Vec<Sight> {
                     }
                 }
                 kept[*i].lines.extend(s.lines);
+                kept[*i].repairs.extend(s.repairs);
             }
             None => {
                 at.insert(key, kept.len());
@@ -97,7 +219,7 @@ pub(crate) fn sights(packs: &[Pack], catalog: &VanillaCatalog) -> Vec<Sight> {
             }
         }
     }
-    kept
+    (kept, repairs)
 }
 
 /// The end of a path: the whole of it is among the places.
@@ -311,6 +433,37 @@ fn of_graphics(i: &GraphicsIssue, images: &HashMap<String, PathBuf>) -> (Confide
     };
     let e = explain::graphics(i);
     let sight = Sight::new(i.is_info(), what, e.fix, places, view);
+    (e.confidence, sight)
+}
+
+/// What is in a pack and does not reach its partner.
+fn of_loose(i: &LooseEnd) -> (Confidence, Sight) {
+    let what = match i.kind {
+        Loose::EntityNotDrawn | Loose::HiddenEntity => {
+            tf("{0}: no resource pack draws this entity", &[&i.owner])
+        }
+        Loose::Icon => tf(
+            "{0}: its icon {1} is in no resource pack",
+            &[&i.owner, &i.wants],
+        ),
+        Loose::BlockTexture => tf(
+            "{0}: its texture {1} is in no resource pack",
+            &[&i.owner, &i.wants],
+        ),
+        Loose::BlockModel => tf(
+            "{0}: its model {1} is in no resource pack",
+            &[&i.owner, &i.wants],
+        ),
+        Loose::BlockNotDrawn => tf("{0}: nothing says how this block looks", &[&i.owner]),
+        Loose::EntityNotThere => tf("{0}: drawn, but no behavior pack defines it", &[&i.owner]),
+        Loose::OldPartner => tf(
+            "{0}: it asks for a newer version of another pack ({1})",
+            &[&i.owner, &i.wants],
+        ),
+    };
+    let e = explain::loose(i);
+    let places = vec![i.file.clone()];
+    let sight = Sight::new(i.kind.is_info(), what, e.fix, places, String::new());
     (e.confidence, sight)
 }
 
@@ -642,7 +795,6 @@ pub(crate) fn note(what: &str, name: &str, size: &str, more: &str, view: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kebitx_core::view::View;
 
     fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -652,13 +804,16 @@ mod tests {
 
     #[test]
     fn what_looks_wrong_is_said_and_can_be_seen() {
-        let packs = kebitx_core::manifest::packs_in(&fixture("world_graphics"));
-        let all = sights(&packs, &VanillaCatalog::empty());
+        let root = fixture("world_graphics");
+        let packs = kebitx_core::manifest::packs_in(&root);
+        let found = Findings::of(&root, packs, Arc::new(VanillaCatalog::empty()), Vec::new());
+        let (all, repairs) = sights(&found);
+        found.keep();
         assert!(all.iter().any(|s| !s.note) && all.iter().any(|s| s.note));
         // what may be so on purpose comes last
         assert!(all.windows(2).all(|w| w[0].note <= w[1].note));
         for s in &all {
-            assert_eq!(s.cause().matches('\t').count(), 4, "{}", s.cause());
+            assert_eq!(s.cause().matches('\t').count(), 5, "{}", s.cause());
             assert!(!s.fix.is_empty());
         }
         let seen: Vec<&Sight> = all.iter().filter(|s| !s.view.is_empty()).collect();
@@ -666,6 +821,17 @@ mod tests {
         for s in seen {
             assert!(View::open(&s.view).is_some(), "{}", s.view);
         }
+        // and what can be repaired can be seen repaired, from another file than the pack's
+        let some: Vec<&Sight> = all.iter().filter(|s| !s.repairs.is_empty()).collect();
+        assert!(!some.is_empty() && some.len() <= repairs.repairs.len());
+        for s in some {
+            assert!(
+                repaired(&root, &s.repairs, &s.view).is_some(),
+                "{:?}",
+                s.repairs
+            );
+        }
+        assert!(repaired(&root, &["none".into()], &all[0].view).is_none());
     }
 
     #[test]

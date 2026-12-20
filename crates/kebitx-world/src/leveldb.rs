@@ -13,7 +13,7 @@ use kebitx_core::codec::crc32c;
 use kebitx_core::codec::inflate::{inflate, zlib_decompress};
 use kebitx_core::par::{par_map, threads};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::path::{Path, PathBuf};
 
 /// More than any block or file of a real world: past this it is damage or an attack.
@@ -37,6 +37,8 @@ pub struct Damage {
 pub struct Db {
     /// The live tables, newest first.
     tables: Vec<PathBuf>,
+    /// What is in each, once it is asked: the same order.
+    indexes: Vec<Option<Index>>,
     /// The logs still in use, oldest first: each one rewrites the one before.
     logs: Vec<PathBuf>,
     pub damage: Damage,
@@ -227,6 +229,7 @@ impl Db {
         logs.sort();
         Ok(Db {
             tables,
+            indexes: Vec::new(),
             logs: logs.into_iter().map(|(_, p)| p).collect(),
             damage,
             disk_bytes,
@@ -245,7 +248,11 @@ impl Db {
         visit: &mut dyn FnMut(&[u8], &[u8]),
         step: &mut dyn FnMut(usize, usize) -> bool,
     ) -> bool {
-        self.batches(&mut |live| live.iter().for_each(|(k, v)| visit(k, v)), step)
+        self.batches(
+            0..=u8::MAX,
+            &mut |live| live.iter().for_each(|(k, v)| visit(k, v)),
+            step,
+        )
     }
 
     /// The same, with the work on every core: `map` is given pieces of what is alive, and
@@ -256,7 +263,21 @@ impl Db {
         visit: &mut dyn FnMut(T),
         step: &mut dyn FnMut(usize, usize) -> bool,
     ) -> bool {
+        self.map_some(0..=u8::MAX, map, visit, step)
+    }
+
+    /// The same, of the keys whose first byte is one of these and no other. A table keeps its keys in
+    /// order, so what is not asked for is not read: a database too large for the memory there is can
+    /// be gone through in parts.
+    pub fn map_some<T: Send>(
+        &mut self,
+        first: RangeInclusive<u8>,
+        map: &LiveWork<T>,
+        visit: &mut dyn FnMut(T),
+        step: &mut dyn FnMut(usize, usize) -> bool,
+    ) -> bool {
         self.batches(
+            first,
             &mut |live| {
                 // more pieces than cores: one slow piece does not hold the rest back
                 let size = live.entries.len().div_ceil(threads() * 4).max(1);
@@ -274,10 +295,25 @@ impl Db {
     /// core; which of two versions of a key counts is decided in order, on one.
     fn batches(
         &mut self,
+        first: RangeInclusive<u8>,
         visit: &mut dyn FnMut(&Live),
         step: &mut dyn FnMut(usize, usize) -> bool,
     ) -> bool {
-        let total = self.steps();
+        if self.indexes.is_empty() {
+            self.indexes = par_map(&self.tables, |path| Index::read(path));
+            let bad = |i: &&Option<Index>| !matches!(i, Some(i) if i.whole);
+            self.damage.tables += self.indexes.iter().filter(bad).count();
+        }
+        let is_one = |key: &[u8]| key.first().is_none_or(|b| first.contains(b));
+        // of each table, the blocks that may have one
+        let wanted: Vec<(&PathBuf, &[Handle])> = self
+            .tables
+            .iter()
+            .zip(&self.indexes)
+            .filter_map(|(path, index)| Some((path, index.as_ref()?.some(&first))))
+            .filter(|(_, blocks)| !blocks.is_empty())
+            .collect();
+        let total = wanted.len() + 1;
         if !step(0, total) {
             return false;
         }
@@ -293,7 +329,7 @@ impl Db {
             }
         }
         let mut live = Live::default();
-        for (key, value) in written {
+        for (key, value) in written.into_iter().filter(|(key, _)| is_one(key)) {
             if let Some(value) = value {
                 live.push(&key, live.blocks.len(), 0..value.len());
                 live.blocks.push(value);
@@ -304,7 +340,7 @@ impl Db {
             visit(&live);
         }
         let mut done = 0;
-        for group in self.tables.chunks(threads().clamp(1, MOST_TABLES)) {
+        for group in wanted.chunks(threads().clamp(1, MOST_TABLES)) {
             let mut wanted = group.len();
             for i in 0..group.len() {
                 done += 1;
@@ -313,17 +349,22 @@ impl Db {
                     break;
                 }
             }
-            let group_read = &group[..wanted];
-            let files = par_map(group_read, |path| {
-                let bytes = read_file(path)?;
-                let (handles, whole) = table_handles(&bytes)?;
-                Some((bytes, handles, whole))
+            // one piece of each file: the blocks are one after another
+            let files = par_map(&group[..wanted], |(path, blocks)| {
+                let (from, last) = (blocks.first()?.offset, blocks.last()?);
+                let size = last.offset.checked_add(last.size)?.checked_sub(from)?;
+                let bytes = read_piece(path, from, size.checked_add(BLOCK_TRAILER as u64)?)?;
+                Some((bytes, from))
             });
             // each block on its own: a table has hundreds, of very different sizes
             let jobs: Vec<Job> = files
                 .iter()
-                .flatten()
-                .flat_map(|(bytes, handles, _)| handles.iter().map(move |h| (bytes.as_slice(), *h)))
+                .zip(group)
+                .filter_map(|(piece, (_, blocks))| Some((piece.as_ref()?, blocks)))
+                .flat_map(|((bytes, from), blocks)| {
+                    let here = blocks.iter().map(move |b| (b.offset - from, b.size));
+                    here.map(|b| (bytes.as_slice(), b))
+                })
                 .collect();
             let few: Vec<&[Job]> = jobs.chunks(8).collect();
             let blocks = par_map(&few, |jobs| {
@@ -331,11 +372,7 @@ impl Db {
                     .map(|(file, (offset, size))| read_block(file, *offset, *size))
                     .collect::<Vec<_>>()
             });
-            for file in &files {
-                if !matches!(file, Some((_, _, true))) {
-                    self.damage.tables += 1;
-                }
-            }
+            self.damage.tables += files.iter().filter(|f| f.is_none()).count();
             let mut live = Live::default();
             for block in blocks.into_iter().flatten() {
                 let Some(block) = block else {
@@ -351,7 +388,7 @@ impl Db {
                     let (key, tag) = internal.split_at(split);
                     // in a table a key's newest version comes first, and newer tables came
                     // before this one: only the first time counts
-                    if !seen.contains(key) {
+                    if is_one(key) && !seen.contains(key) {
                         seen.insert(key.to_vec());
                         if tag[0] == 1 {
                             live.push(key, number, value);
@@ -377,6 +414,97 @@ pub type LiveWork<'a, T> = dyn Fn(&mut dyn Iterator<Item = (&[u8], &[u8])>) -> T
 
 /// A table's bytes, and where a block of it is.
 type Job<'a> = (&'a [u8], (u64, u64));
+
+/// A block of a table, and the first byte of the last key it may have.
+struct Handle {
+    offset: u64,
+    size: u64,
+    last: u8,
+}
+
+/// What a table has, in the order of its keys.
+struct Index {
+    blocks: Vec<Handle>,
+    /// Could all of it be read?
+    whole: bool,
+}
+
+impl Index {
+    fn read(path: &Path) -> Option<Index> {
+        let size = std::fs::metadata(path).ok()?.len();
+        if size > MAX_FILE {
+            return None;
+        }
+        let footer = read_piece(path, size.checked_sub(FOOTER as u64)?, FOOTER as u64)?;
+        let magic = u64::from_le_bytes(footer[FOOTER - 8..].try_into().ok()?);
+        if magic != TABLE_MAGIC {
+            return None;
+        }
+        let mut at = 0;
+        varint(&footer, &mut at)?; // the metaindex: filters, which nothing here needs
+        varint(&footer, &mut at)?;
+        let offset = varint(&footer, &mut at)?;
+        let length = varint(&footer, &mut at)?;
+        let whole = length.checked_add(BLOCK_TRAILER as u64)?;
+        if offset.checked_add(whole)? > size {
+            return None;
+        }
+        let index = read_block(&read_piece(path, offset, whole)?, 0, length)?;
+        let mut blocks: Vec<Handle> = Vec::new();
+        let read = block_entries(&index, &mut |key, value| {
+            let value = &index[value];
+            let mut at = 0;
+            if let (Some(offset), Some(size)) = (varint(value, &mut at), varint(value, &mut at)) {
+                blocks.push(Handle {
+                    offset,
+                    size,
+                    last: key.first().copied().unwrap_or(u8::MAX),
+                });
+            }
+        });
+        // only damage has them out of their places: then all of them are looked at
+        let in_order = |b: &[Handle]| {
+            let ends = b[0].offset.checked_add(b[0].size);
+            ends.is_some_and(|end| end <= b[1].offset) && b[0].last <= b[1].last
+        };
+        let inside = |b: &Handle| b.offset.checked_add(b.size).is_some_and(|end| end <= size);
+        blocks.retain(inside);
+        if !blocks.windows(2).all(in_order) {
+            blocks.sort_by_key(|b| b.offset);
+            blocks.iter_mut().for_each(|b| b.last = u8::MAX);
+            if let Some(first) = blocks.first_mut() {
+                first.last = 0;
+            }
+        }
+        Some(Index {
+            blocks,
+            whole: read.is_some(),
+        })
+    }
+
+    /// The blocks that may have a key that begins with one of these.
+    fn some(&self, first: &RangeInclusive<u8>) -> &[Handle] {
+        // the key of each in the index is not before its last one, nor after the next's first
+        let from = self.blocks.partition_point(|b| b.last < *first.start());
+        let to = self.blocks.partition_point(|b| b.last <= *first.end());
+        self.blocks
+            .get(from..(to + 1).min(self.blocks.len()))
+            .unwrap_or(&[])
+    }
+}
+
+/// Part of a file. `None` if it is not all there.
+fn read_piece(path: &Path, from: u64, size: u64) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    if size > MAX_FILE {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut out = Vec::new();
+    file.take(size).read_to_end(&mut out).ok()?;
+    (out.len() as u64 == size).then_some(out)
+}
 
 /// Tables read at once: each is some megabytes, and ten times that uncompressed.
 const MOST_TABLES: usize = 8;
@@ -493,35 +621,6 @@ fn block_entries(block: &[u8], visit: &mut dyn FnMut(&[u8], Range<usize>)) -> Op
         at = value_end;
     }
     Some(())
-}
-
-/// Where each block of a table is, and whether its index could be read whole.
-#[allow(clippy::type_complexity)]
-fn table_handles(file: &[u8]) -> Option<(Vec<(u64, u64)>, bool)> {
-    let index = table_index(file)?;
-    let mut handles: Vec<(u64, u64)> = Vec::new();
-    let read = block_entries(&index, &mut |_, value| {
-        let value = &index[value];
-        let mut at = 0;
-        if let (Some(offset), Some(size)) = (varint(value, &mut at), varint(value, &mut at)) {
-            handles.push((offset, size));
-        }
-    });
-    Some((handles, read.is_some()))
-}
-
-fn table_index(file: &[u8]) -> Option<Vec<u8>> {
-    let footer = file.get(file.len().checked_sub(FOOTER)?..)?;
-    let magic = u64::from_le_bytes(footer[FOOTER - 8..].try_into().ok()?);
-    if magic != TABLE_MAGIC {
-        return None;
-    }
-    let mut at = 0;
-    varint(footer, &mut at)?; // the metaindex: filters, which nothing here needs
-    varint(footer, &mut at)?;
-    let offset = varint(footer, &mut at)?;
-    let size = varint(footer, &mut at)?;
-    read_block(file, offset, size)
 }
 
 #[cfg(test)]
@@ -776,6 +875,7 @@ pub(crate) mod tests {
             seed
         };
         let good = table_file(&[(b"key", 1, true, vec![1, 2, 3])], 4);
+        let path = std::env::temp_dir().join(format!("kebitx-ldb-{}", std::process::id()));
         for _ in 0..3000 {
             // random bytes, and a good table with some of its bytes changed
             let len = (next() % 200) as usize;
@@ -786,19 +886,64 @@ pub(crate) mod tests {
                 changed[at] = next() as u8;
             }
             for file in [&noise, &changed] {
-                if let Some((handles, _)) = table_handles(file) {
-                    for (offset, size) in handles {
-                        let Some(block) = read_block(file, offset, size) else {
+                let _ = std::fs::write(&path, file);
+                if let Some(index) = Index::read(&path) {
+                    for block in &index.blocks {
+                        let whole = block.size + BLOCK_TRAILER as u64;
+                        let Some(piece) = read_piece(&path, block.offset, whole) else {
                             continue;
                         };
-                        let _ = block_entries(&block, &mut |_, _| {});
+                        if let Some(block) = read_block(&piece, 0, block.size) {
+                            let _ = block_entries(&block, &mut |_, _| {});
+                        }
                     }
+                    let _ = index.some(&(3..=9)).len() + index.some(&(0..=255)).len();
                 }
                 let _ = log_records(file);
                 let mut written = BTreeMap::new();
                 let _ = apply_batch(file, &mut written);
             }
         }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Each key is in one part and no other, wherever the parts are cut.
+    #[test]
+    fn a_database_gone_through_in_parts_is_the_whole_of_it() {
+        let keys: Vec<Vec<u8>> = (0..=255u8)
+            .flat_map(|a| [vec![a, 1], vec![a, 200, a]])
+            .collect();
+        let entries = |from: usize, seq: u64| -> Vec<(&[u8], u64, bool, Vec<u8>)> {
+            let some = keys.iter().skip(from).step_by(3);
+            some.map(|k| (k.as_slice(), seq, true, vec![seq as u8; 9]))
+                .collect()
+        };
+        let tables: Vec<(u64, u64, Vec<u8>)> = (0..3)
+            .map(|i| (1, 10 + i as u64, table_file(&entries(i, 5), 4)))
+            .collect();
+        let dir = db_folder("parts", &tables, None);
+        let (all, damage) = everything(&dir);
+        assert_eq!((all.len(), damage), (keys.len(), Damage::default()));
+        for wide in [32u16, 64, 255, 256] {
+            let mut db = Db::open(&dir).unwrap();
+            let mut found: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+            for first in (0..256u16).step_by(usize::from(wide)) {
+                let last = (first + wide - 1).min(255) as u8;
+                let here = |live: &mut dyn Iterator<Item = (&[u8], &[u8])>| -> Vec<_> {
+                    live.map(|(k, v)| (k.to_vec(), v.to_vec())).collect()
+                };
+                let mut each = |some: Vec<(Vec<u8>, Vec<u8>)>| {
+                    assert!(some
+                        .iter()
+                        .all(|(k, _)| (first as u8..=last).contains(&k[0])));
+                    found.extend(some);
+                };
+                db.map_some(first as u8..=last, &here, &mut each, &mut |_, _| true);
+            }
+            assert_eq!(found.len(), keys.len(), "{wide}");
+            assert!(found.into_iter().all(|(k, v)| all[&k] == v));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -42,6 +42,8 @@ pub struct View {
     canvas: [f64; 2],
     /// Java's faces are seen from their front only: two of them may share a place.
     one_sided: bool,
+    /// The cubes that are outlines, seen from their front only too: what they go around is inside.
+    outlines: HashSet<usize>,
     /// What is past one side of its texture comes in by the other, as Java's creatures have it.
     wraps: bool,
     time: f64,
@@ -50,6 +52,8 @@ pub struct View {
     /// What those take of the canvas.
     marks: Vec<[f64; 4]>,
     middle: [f64; 3],
+    /// How far from that middle one looks at, moved there by hand.
+    aside: [f64; 3],
     radius: f64,
     /// What the camera was last placed for: an animation, or rest.
     framed: Option<usize>,
@@ -387,11 +391,13 @@ impl View {
             sheet: None,
             canvas: [16.0; 2],
             one_sided: false,
+            outlines: HashSet::new(),
             wraps: false,
             time: 0.0,
             marked: HashSet::new(),
             marks: Vec::new(),
             middle: [0.0; 3],
+            aside: [0.0; 3],
             radius: 1.0,
             framed: None,
         }
@@ -508,7 +514,12 @@ impl View {
                 ]
             })
             .collect();
+        let outlines = model.bones.iter().flat_map(|b| &b.cubes).enumerate();
         let mut view = View {
+            outlines: outlines
+                .filter(|(_, c)| c.outline())
+                .map(|(i, _)| i)
+                .collect(),
             faces: faces(&model),
             bones: animation::bones_of(&model),
             model: Some(model),
@@ -678,6 +689,35 @@ impl View {
         });
     }
 
+    /// Moves the model on its picture by so many pixels, as that camera sees it: it is turned
+    /// around what is then in the middle. No farther than it can still be found.
+    pub fn slide(&mut self, camera: Camera, right: f64, down: f64, w: usize, h: usize) {
+        let pixel =
+            self.radius / (w.min(h).max(1) as f64 / 2.0 * 0.94 * camera.zoom.clamp(0.2, 40.0));
+        let (x, y) = (-right * pixel, down * pixel);
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        // from the picture's axes to the model's: the way back of `turned`
+        let (st, ct) = camera.turn.to_radians().sin_cos();
+        let (sp, cp) = camera.tilt.to_radians().sin_cos();
+        let (y, z) = (y * cp, -y * sp);
+        let by = [x * ct - z * st, y, z * ct + x * st];
+        for (a, b) in self.aside.iter_mut().zip(by) {
+            *a += b;
+        }
+        let long = self.aside.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let most = self.radius * 1.5;
+        if long > most {
+            self.aside = self.aside.map(|v| v * most / long);
+        }
+    }
+
+    /// Its middle is in the middle again.
+    pub fn center(&mut self) {
+        self.aside = [0.0; 3];
+    }
+
     /// Its faces as they are seen on a picture of `w` by `h`: what is seen through comes after what
     /// is not.
     fn triangles(&self, camera: Camera, w: usize, h: usize) -> Vec<Triangle<'_>> {
@@ -687,7 +727,7 @@ impl View {
         let far = self.radius * 4.0;
         let lens = w.min(h) as f64 / 2.0 * far / self.radius * 0.94 * zoom;
         let turned = |p: [f64; 3]| {
-            let [x, y, z] = [0, 1, 2].map(|i| p[i] - self.middle[i]);
+            let [x, y, z] = [0, 1, 2].map(|i| p[i] - self.middle[i] - self.aside[i]);
             let (x, z) = (x * ct + z * st, z * ct - x * st);
             [x, y * cp - z * sp, y * sp + z * cp]
         };
@@ -703,7 +743,7 @@ impl View {
             let n = cross(side(at[0], at[3]), side(at[0], at[1]));
             let long = n.iter().map(|v| v * v).sum::<f64>().sqrt();
             // its front looks away from here
-            if self.one_sided
+            if (self.one_sided || self.outlines.contains(&face.cube))
                 && n[0] * -at[0][0] + n[1] * -at[0][1] + n[2] * (far - at[0][2]) <= 0.0
             {
                 continue;
@@ -1228,6 +1268,41 @@ mod tests {
     }
 
     /// The game's armour: a humanoid's bones, larger.
+    /// What was in the middle goes where it was moved to, from wherever it is looked at; what is
+    /// nearer, a little farther, as anything seen from close.
+    #[test]
+    fn a_model_is_moved_by_the_pixels_asked_for() {
+        let middle_of = |view: &View, camera: Camera| {
+            let mut out = vec![GROUND; 200 * 200];
+            view.draw_model(camera, GROUND, 200, &mut out);
+            let seen = out.iter().enumerate().filter(|(_, p)| **p != GROUND);
+            let (n, x, y) = seen.fold((0.0, 0.0, 0.0), |(n, x, y), (i, _)| {
+                (n + 1.0, x + (i % 200) as f64, y + (i / 200) as f64)
+            });
+            (x / n, y / n)
+        };
+        for (turn, tilt) in [(0.0, 0.0), (215.0, 18.0), (90.0, -60.0), (10.0, 90.0)] {
+            let camera = Camera {
+                turn,
+                tilt,
+                zoom: 0.4,
+            };
+            let mut view = View::of(model(), Some(picture()), HashSet::new()).unwrap();
+            let before = middle_of(&view, camera);
+            view.slide(camera, 30.0, -20.0, 200, 200);
+            let after = middle_of(&view, camera);
+            let off = (after.0 - before.0 - 30.0, after.1 - before.1 + 20.0);
+            assert!(
+                off.0.abs() < 6.0 && off.1.abs() < 6.0,
+                "{turn} {tilt}: {off:?}"
+            );
+            view.center();
+            assert_eq!(middle_of(&view, camera), before);
+            view.slide(camera, f64::NAN, 1e300, 0, 0);
+            assert!(view.aside.iter().all(|v| v.is_finite()));
+        }
+    }
+
     #[test]
     fn a_bone_with_no_cubes_has_those_it_inherits() {
         let text = r#"{"geometry.man": {"bones": [{"name": "head", "pivot": [0, 24, 0], "cubes": [

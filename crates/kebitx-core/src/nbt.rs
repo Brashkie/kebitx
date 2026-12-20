@@ -157,6 +157,22 @@ fn compound_with(bytes: &[u8], big: bool, network: bool) -> Result<(Nbt, usize),
     Ok((nbt, r.i))
 }
 
+/// A value of a kind, with no name, in Java's order.
+pub(crate) fn read_value_big(bytes: &[u8], tag: u8) -> Option<Nbt> {
+    let mut r = Reader {
+        b: bytes,
+        i: 0,
+        big: true,
+        network: false,
+    };
+    r.payload(tag, 0).ok()
+}
+
+/// The same, written.
+pub(crate) fn write_value_big(nbt: &Nbt, out: &mut Vec<u8>) {
+    write_payload(nbt, out, true);
+}
+
 struct Reader<'a> {
     b: &'a [u8],
     i: usize,

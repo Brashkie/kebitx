@@ -197,22 +197,21 @@ pub struct BlockEntityTypes {
 
 impl BlockEntityTypes {
     pub fn from_jar(jar: &JavaJar) -> Self {
-        let mut proven = HashMap::new();
-        let mut turns: BTreeSet<usize> = BTreeSet::new();
         let names: Vec<String> = jar
             .zip
             .names()
             .filter(|n| n.starts_with("data/minecraft/structure/") && n.ends_with(".nbt"))
             .cloned()
             .collect();
-        for name in names {
-            let Some(root) = jar
-                .read(&name)
+        // one structure's: its blocks with the entity each has, and how its double chests turn
+        type Shown = (Vec<(String, String)>, BTreeSet<usize>);
+        let each = kebitx_core::par::par_map(&names, |name| -> Option<Shown> {
+            let mut proven = Vec::new();
+            let mut turns: BTreeSet<usize> = BTreeSet::new();
+            let root = jar
+                .read(name)
                 .and_then(|gz| gunzip(&gz, MAX_STRUCTURE_BYTES).ok())
-                .and_then(|raw| read_compound_big(&raw).ok().map(|r| r.0))
-            else {
-                continue;
-            };
+                .and_then(|raw| read_compound_big(&raw).ok().map(|r| r.0))?;
             let palette: &[Nbt] = match (root.get("palette"), root.get("palettes")) {
                 (Some(Nbt::List(p)), _) => p,
                 (_, Some(Nbt::List(all))) => match all.first() {
@@ -222,7 +221,7 @@ impl BlockEntityTypes {
                 _ => &[],
             };
             let Some(Nbt::List(blocks)) = root.get("blocks") else {
-                continue;
+                return None;
             };
             // the halves of double chests, by their place
             let mut halves: HashMap<(i64, i64, i64), (bool, usize)> = HashMap::new();
@@ -275,8 +274,15 @@ impl BlockEntityTypes {
                 else {
                     continue;
                 };
-                proven.insert(bare(block_name).to_string(), bare(entity).to_string());
+                proven.push((bare(block_name).to_string(), bare(entity).to_string()));
             }
+            Some((proven, turns))
+        });
+        let mut proven = HashMap::new();
+        let mut turns: BTreeSet<usize> = BTreeSet::new();
+        for (blocks, turned) in each.into_iter().flatten() {
+            proven.extend(blocks);
+            turns.extend(turned);
         }
         let ids = jar
             .read("net/minecraft/world/level/block/entity/BlockEntityTypeIds.class")

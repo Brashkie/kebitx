@@ -24,7 +24,7 @@ const USAGE: &str = "usage:
   kebitx analyze <pack_or_world_path> [--all] [--timings]
   kebitx analyze <java_pack_or_mod: folder, .jar or .zip> [--all] [--game <version>]
   kebitx build [project_dir] [--target local|development|mcaddon|mcpack|mcworld] [--no-check] [--watch]
-  kebitx repair <pack_or_world_path> [--fix case,unused] [--apply]
+  kebitx repair <pack_or_world_path> [--fix case,looks,unused] [--apply]
   kebitx repair <mods_folder> [--fix duplicates,incompatible] [--apply] [--game <version>]
   kebitx repair --undo <backup_folder>
   kebitx world <bedrock_or_java_world_folder> [--all]
@@ -168,6 +168,10 @@ fn main() {
                 let r = &packs[0].1;
                 print_report(r);
                 print_issues(r, show_all);
+                print_connections(
+                    &kebitx_core::connect::check(&extra_packs, &catalog),
+                    show_all,
+                );
                 print_graphics(&extras.graphics, show_all);
                 print_assets(&extras, catalog.is_empty(), show_all);
                 print_optimize(&extras.opt, show_all);
@@ -201,6 +205,10 @@ fn main() {
                 let compat = compat.unwrap_or_default();
                 print_compat(&compat, show_all);
                 print_modules(&modules);
+                print_connections(
+                    &kebitx_core::connect::check(&extra_packs, &catalog),
+                    show_all,
+                );
                 print_graphics(&extras.graphics, show_all);
                 print_assets(&extras, catalog.is_empty(), show_all);
                 print_optimize(&extras.opt, show_all);
@@ -940,7 +948,10 @@ fn run_convert_to_bedrock(args: &[String]) -> i32 {
             done.above_roof
         );
     }
-    println!("  Not converted: biomes (the template's)");
+    println!("  Biomes: {} chunks with their own", done.biomes);
+    for (name, n) in &done.biomes_unknown {
+        println!("    {n:>12}  chunks with {name}, whose number in Bedrock is not known");
+    }
     let limit = if show_all { usize::MAX } else { 12 };
     let ranked = |title: &str, counts: &std::collections::BTreeMap<String, u64>| {
         if counts.is_empty() {
@@ -1199,7 +1210,14 @@ fn run_convert(args: &[String]) -> i32 {
             println!("      {n:>12}  {id}");
         }
     }
-    println!("  Not converted: every biome (all plains)");
+    println!(
+        "  Doors with their two halves joined: {};  halves of beds with their colour: {}",
+        done.doors_joined, done.beds_coloured
+    );
+    println!("  Biomes: {} chunks with their own", done.biomes);
+    for (number, n) in &done.biomes_unknown {
+        println!("    {n:>12}  chunks with number {number}, whose name is not known");
+    }
     if done.other_dimensions > 0 {
         println!("    {} parts in other dimensions", done.other_dimensions);
     }
@@ -1428,7 +1446,7 @@ fn run_blocks(args: &[String]) -> i32 {
         );
         let mut java_props = states::java_props(&jar);
         learned.extend_props(&mut java_props);
-        states::StateTable::new(proofs, java_props)
+        states::StateTable::new(proofs, java_props).knowing(&learned)
     });
     if let (Some(t), None) = (&state_table, world_path) {
         show_states(t, limit);
@@ -1468,7 +1486,7 @@ fn run_blocks(args: &[String]) -> i32 {
             learned.apply_to(&mut proofs);
             let mut java_props = states::java_props(&jar);
             learned.extend_props(&mut java_props);
-            *t = states::StateTable::new(proofs, java_props);
+            *t = states::StateTable::new(proofs, java_props).knowing(&learned);
         }
         if let (Some(t), false) = (&mut state_table, w.java) {
             use kebitx_migrate::{placed, states};
@@ -1562,7 +1580,7 @@ fn run_blocks(args: &[String]) -> i32 {
                     learned.apply_to(&mut proofs);
                     let mut java_props = states::java_props(&jar);
                     learned.extend_props(&mut java_props);
-                    *t = states::StateTable::new(proofs, java_props);
+                    *t = states::StateTable::new(proofs, java_props).knowing(&learned);
                 }
                 Err(why) => eprintln!("{path}: {why}"),
             }
@@ -1801,7 +1819,7 @@ fn run_repair(args: &[String]) -> i32 {
                 match parsed {
                     Some(f) if !f.is_empty() => fixes = f,
                     _ => {
-                        eprintln!("--fix takes case, unused, or both: --fix case,unused\n{USAGE}");
+                        eprintln!("--fix takes case, looks, unused, or several: --fix case,looks\n{USAGE}");
                         return 2;
                     }
                 }
@@ -1855,6 +1873,11 @@ fn run_repair(args: &[String]) -> i32 {
                 println!("  EDIT    {rel}: {old} -> {new} ({occurrences}x)");
                 println!("          {reason}");
             }
+            Change::Rewrite { reason, .. } => {
+                edits += 1;
+                println!("  EDIT    {rel}");
+                println!("          {reason}");
+            }
             Change::Delete {
                 bytes: b, reason, ..
             } => {
@@ -1877,8 +1900,13 @@ fn run_repair(args: &[String]) -> i32 {
         Ok(r) => {
             let s = |s: &kebitx_repair::Score| {
                 format!(
-                    "{} broken, {} case, {} compat errors, {} unused",
-                    s.broken, s.case_mismatches, s.compat_errors, s.unused_assets
+                    "{} broken, {} case, {} compat errors, {} unused, {} seen wrong, {} heavy",
+                    s.broken,
+                    s.case_mismatches,
+                    s.compat_errors,
+                    s.unused_assets,
+                    s.looks_wrong,
+                    s.heavy
                 )
             };
             println!("  before: {}", s(&r.before));
@@ -1926,6 +1954,33 @@ fn print_built(r: &kebitx_build::BuildReport) {
 fn print_failed(e: &kebitx_build::BuildError) {
     print_steps(&e.report);
     eprintln!("  BUILD FAILED at {}: {}", e.stage, e.message);
+}
+
+/// An add-on as one thing: what goes from each of its packs to the other.
+fn print_connections(c: &kebitx_core::connect::Connections, show_all: bool) {
+    if !c.is_whole() && c.away == 0 {
+        return;
+    }
+    println!("  Between packs:");
+    if c.is_whole() {
+        println!("    checked together: {}", c.packs.join(", "));
+        println!("    {} joined;  {} not", c.joined, c.loose.len());
+    }
+    if c.away > 0 {
+        println!("    {} pack(s) it needs are not here", c.away);
+    }
+    for l in c.loose.iter().take(if show_all { usize::MAX } else { 10 }) {
+        let e = explain::loose(l);
+        println!(
+            "    LOOSE    {:?} {} -> {}  ({})",
+            l.kind, l.owner, l.wants, l.file
+        );
+        println!("               [{}] {}", e.confidence.name(), e.fix);
+    }
+    if !show_all && c.loose.len() > 10 {
+        println!("    ... {} more (--all shows them)", c.loose.len() - 10);
+    }
+    println!();
 }
 
 /// Why a model or texture looks wrong. Warnings: they explain a visual

@@ -29,6 +29,7 @@
 
 #include "draw.h"
 #include "ui.h"
+#include "watch.h"
 
 #define SHARED "/storage/emulated/0"
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "kebitx", __VA_ARGS__)
@@ -448,12 +449,19 @@ static int on_touch(const AInputEvent *e) {
     int action = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;
     int x = (int)AMotionEvent_getX(e, 0), y = (int)AMotionEvent_getY(e, 0);
     uint32_t time = (uint32_t)(AMotionEvent_getEventTime(e) / 1000000);
+    if (AMotionEvent_getPointerCount(e) > 1 && (action == AMOTION_EVENT_ACTION_POINTER_DOWN || action == AMOTION_EVENT_ACTION_MOVE)) {
+        /* two fingers: no tap, and nothing one of them alone does */
+        float ax = AMotionEvent_getX(e, 0), ay = AMotionEvent_getY(e, 0), bx = AMotionEvent_getX(e, 1), by = AMotionEvent_getY(e, 1);
+        if (action == AMOTION_EVENT_ACTION_POINTER_DOWN) ui_finger(x, y, time, FINGER_LOST);
+        ui_pinch((int)((ax + bx) / 2), (int)((ay + by) / 2), __builtin_hypotf(ax - bx, ay - by), action == AMOTION_EVENT_ACTION_POINTER_DOWN);
+        return 1;
+    }
     switch (action) {
     case AMOTION_EVENT_ACTION_DOWN: ui_finger(x, y, time, FINGER_DOWN); return 1;
     case AMOTION_EVENT_ACTION_MOVE: ui_finger(x, y, time, FINGER_MOVE); return 1;
     case AMOTION_EVENT_ACTION_UP: ui_finger(x, y, time, FINGER_UP); return 1;
-    /* a second finger: whatever it is, it is not a tap */
-    case AMOTION_EVENT_ACTION_POINTER_DOWN:
+    /* one of several is lifted: what is left of them is not a tap */
+    case AMOTION_EVENT_ACTION_POINTER_UP:
     case AMOTION_EVENT_ACTION_CANCEL: ui_finger(x, y, time, FINGER_LOST); return 1;
     case AMOTION_EVENT_ACTION_SCROLL: ui_wheel(x, y, AMotionEvent_getAxisValue(e, AMOTION_EVENT_AXIS_VSCROLL, 0) > 0 ? -1 : 1); return 1;
     default: return 0;
@@ -622,7 +630,7 @@ static void first_start(ANativeActivity *a) {
     if (pipe2(app.notes, O_CLOEXEC) != 0 || app.timer < 0) abort();
     ALooper_addFd(ALooper_forThread(), app.notes[0], ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, on_note, NULL);
     ALooper_addFd(ALooper_forThread(), app.timer, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, on_time, NULL);
-    const System system = {symbol, start, post, list, show, copy, paste, SHARED, app.settings, make_folder, 1, keyboard, access_files};
+    const System system = {symbol, start, post, list, show, copy, paste, SHARED, app.settings, make_folder, 1, keyboard, access_files, .watch = watch_read};
     int ready = ui_start(&system, language[0] ? language : "en", app.scale);
     LOG("engine %s, language %s, scale %.2f, Android %d", ready == 0 ? "ready" : "missing", language, (double)app.scale, a->sdkVersion);
 }

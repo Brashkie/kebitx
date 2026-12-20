@@ -155,28 +155,36 @@ struct Words {
 }
 
 fn words(install: &Path, jar: &crate::java::JavaJar) -> Words {
-    let lang = lang::BedrockLang::from_install(install);
-    let kept = Learned::embedded();
     // a panic in one is a bug: it goes on here, and nothing is quietly left out
     fn of<T>(handle: std::thread::ScopedJoinHandle<T>) -> T {
         handle
             .join()
             .unwrap_or_else(|e| std::panic::resume_unwind(e))
     }
-    let (table, states, items, entities, types) = std::thread::scope(|s| {
+    // what needs the texts of the game waits for them; the rest does not
+    let lang = std::sync::OnceLock::new();
+    let lang = || {
+        &lang
+            .get_or_init(|| lang::BedrockLang::from_install(install))
+            .en
+    };
+    let (kept, table, states, items, entities, types) = std::thread::scope(|s| {
+        let kept = s.spawn(Learned::embedded);
         let java = s.spawn(|| blocks::java_side(jar));
-        let bedrock = s.spawn(|| blocks::bedrock_side(install, &lang.en));
+        let bedrock = s.spawn(|| blocks::bedrock_side(install, lang()));
         let proofs = s.spawn(|| states::game_proofs(install));
         let props = s.spawn(|| states::java_props(jar));
-        let items = s.spawn(|| ItemTable::new(jar, &lang.en));
-        let entities = s.spawn(|| beings::EntityTable::new(jar, &lang.en));
+        let items = s.spawn(|| ItemTable::new(jar, lang()));
+        let entities = s.spawn(|| beings::EntityTable::new(jar, lang()));
         let types = s.spawn(|| BlockEntityTypes::from_jar(jar));
-        let (mut proofs, mut props) = (of(proofs), of(props));
+        let (mut proofs, mut props, kept) = (of(proofs), of(props), of(kept));
         kept.apply_to(&mut proofs);
         kept.extend_props(&mut props);
+        let states = states::StateTable::new(proofs, props).knowing(&kept);
         (
+            kept,
             blocks::build(&of(java), &of(bedrock)),
-            states::StateTable::new(proofs, props),
+            states,
             of(items),
             of(entities),
             of(types),
@@ -229,6 +237,7 @@ fn to_java(request: &Request, go: Go) -> Result<Outcome, ConvertError> {
             only_proven: request.options.only_proven,
         },
         entities: &said.entities,
+        biomes: &said.kept.biomes,
     };
     let done = terrain::convert(source, &request.to, &info, &tables, &request.options, go)?;
     Ok(Outcome::ToJava {

@@ -510,8 +510,9 @@ fn findings_come_grouped_by_what_to_fix() {
     };
     let count_of = |line: &String| line.split('\t').next().unwrap().parse::<usize>().unwrap();
     for line in lines("problem_causes").iter().chain(&lines("dead_causes")) {
-        assert_eq!(line.split('\t').count(), 4, "{line}");
-        let places = line.split('\t').next_back().unwrap().lines().count();
+        let parts: Vec<&str> = line.split('\t').collect();
+        assert_eq!(parts.len(), 6, "{line}");
+        let places = parts[3].lines().count();
         assert_eq!(places, count_of(line), "{line}");
     }
     let dead: usize = lines("dead_causes").iter().map(count_of).sum();
@@ -647,6 +648,7 @@ fn a_model_is_listed_opened_drawn_and_closed() {
     use kebitx_ffi::{
         kebitx_gallery, kebitx_string_free, kebitx_view_animations, kebitx_view_asks,
         kebitx_view_close, kebitx_view_draw, kebitx_view_open, kebitx_view_put, kebitx_view_say,
+        kebitx_view_slide,
     };
     let c = CString::new(fixture("world_graphics/rp")).unwrap();
     // SAFETY: a valid string, and no callback.
@@ -677,6 +679,27 @@ fn a_model_is_listed_opened_drawn_and_closed() {
             48,
         );
         assert!(pixels.iter().any(|p| *p != 0x0011_2233));
+        // moved out of the picture, and back
+        let before = pixels.clone();
+        let mut draw = || {
+            kebitx_view_draw(
+                view,
+                0,
+                215.0,
+                18.0,
+                1.0,
+                0x0011_2233,
+                pixels.as_mut_ptr(),
+                64,
+                48,
+            );
+            pixels.clone()
+        };
+        kebitx_view_slide(view, 215.0, 18.0, 1.0, 9.0, -6.0, 64, 48);
+        assert_ne!(draw(), before);
+        kebitx_view_slide(view, 0.0, 0.0, 1.0, 0.0, 0.0, 0, 0);
+        assert_eq!(draw(), before);
+        kebitx_view_slide(std::ptr::null_mut(), 0.0, 0.0, 1.0, 1.0, 1.0, 64, 48);
         // none of its own: asking for one, or for a moment that is none, is no harm
         let moves = kebitx_view_animations(view);
         assert!(!moves.is_null());

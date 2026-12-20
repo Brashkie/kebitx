@@ -26,6 +26,7 @@
 
 #include "draw.h"
 #include "ui.h"
+#include "watch.h"
 
 /* ---------- the runtime, and AppKit through it ---------- */
 
@@ -348,6 +349,26 @@ static void on_mouse_down(id self, SEL cmd, id event) {
     settle();
 }
 
+static void on_other_down(id self, SEL cmd, id event) {
+    (void)self;
+    (void)cmd;
+    int x, y;
+    where(event, &x, &y);
+    ui_grab(x, y);
+    settle();
+}
+
+/* Two fingers on the trackpad, closer or farther apart. */
+static void on_magnify(id self, SEL cmd, id event) {
+    (void)self;
+    (void)cmd;
+    int x, y;
+    where(event, &x, &y);
+    ui_pinch(x, y, 1, 1);
+    ui_pinch(x, y, 1 + real(event, "magnification"), 0);
+    settle();
+}
+
 static void on_mouse_up(id self, SEL cmd, id event) {
     (void)self;
     (void)cmd;
@@ -483,6 +504,13 @@ static id make_view(void) {
     objc.add_method(c, sel("mouseUp:"), (IMP)on_mouse_up, "v@:@");
     objc.add_method(c, sel("mouseMoved:"), (IMP)on_mouse_move, "v@:@");
     objc.add_method(c, sel("mouseDragged:"), (IMP)on_mouse_move, "v@:@");
+    static const char *const others[2][3] = {{"otherMouseDown:", "otherMouseUp:", "otherMouseDragged:"}, {"rightMouseDown:", "rightMouseUp:", "rightMouseDragged:"}};
+    for (int i = 0; i < 2; i++) {
+        objc.add_method(c, sel(others[i][0]), (IMP)on_other_down, "v@:@");
+        objc.add_method(c, sel(others[i][1]), (IMP)on_mouse_up, "v@:@");
+        objc.add_method(c, sel(others[i][2]), (IMP)on_mouse_move, "v@:@");
+    }
+    objc.add_method(c, sel("magnifyWithEvent:"), (IMP)on_magnify, "v@:@");
     objc.add_method(c, sel("scrollWheel:"), (IMP)on_scroll, "v@:@");
     objc.add_method(c, sel("keyDown:"), (IMP)on_key, "v@:@");
     objc.add_method(c, sel("viewDidChangeBackingProperties"), (IMP)on_screen_change, "v@:");
@@ -622,7 +650,7 @@ int main(int argc, char **argv) {
     app.engine = load_engine();
     app.scale = app.capture_to ? 1 : (float)real(app.window, "backingScaleFactor");
     const System system = {.symbol = symbol, .start = start, .post = post, .list = list, .show = show, .copy = copy, .paste = paste, .home = home ? home : "/",
-                           .settings = settings[0] ? settings : NULL, .make_folder = make_folder};
+                           .settings = settings[0] ? settings : NULL, .make_folder = make_folder, .watch = watch_read};
     if (ui_start(&system, app.capture_to ? "en" : language, app.scale) != 0 && app.capture_to) return 2;
     ui_force(forced_language, forced_theme);
     call_id(app.window, "makeKeyAndOrderFront:", NULL);

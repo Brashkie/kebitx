@@ -25,7 +25,7 @@ use crate::json::{self, Json};
 use crate::manifest::{Pack, PackKind};
 use crate::par::par_map;
 use crate::parser::atlas::parse_atlas;
-use crate::parser::model::{parse_models, CubeUv, ModelDef};
+use crate::parser::model::{parse_models, Cube, CubeUv, ModelDef};
 use crate::parser::render_controller::{classify, Slot, SlotRef};
 use crate::parser::{parse_attachable, parse_client_entity, ClientEntityDecl};
 use crate::pixels;
@@ -92,7 +92,8 @@ pub enum GraphicsIssue {
         bones: Vec<String>,
     },
     /// Cubes turned inside out: a negative size, or an `inflate` that shrinks
-    /// a side below zero. Their faces point inwards and are culled.
+    /// a side below zero, on one axis. Their faces point inwards and are culled.
+    /// On all three axes it is an outline, made so on purpose.
     InvertedCubes {
         geometry: String,
         file: String,
@@ -165,6 +166,17 @@ pub enum GraphicsIssue {
 const HUGE_SCALE: f64 = 20.0;
 
 impl GraphicsIssue {
+    /// How much of it there is: cubes, pairs of faces. A repair must not make it more.
+    pub fn weight(&self) -> usize {
+        match self {
+            GraphicsIssue::UvOutside { cubes, .. } | GraphicsIssue::InvertedCubes { cubes, .. } => {
+                *cubes
+            }
+            GraphicsIssue::FightingFaces { pairs, .. } => *pairs,
+            _ => 1,
+        }
+    }
+
     /// Information explains a look that may well be intended; a warning is a
     /// defect in the files.
     pub fn is_info(&self) -> bool {
@@ -363,10 +375,7 @@ fn structure(m: &ModelDef, place: &str, path: &Path, report: &mut GraphicsReport
     let mut number = 0;
     for b in &m.bones {
         for c in &b.cubes {
-            let negative = c.size.iter().any(|&s| s < 0.0);
-            // a side that exists but is shrunk past zero by a negative inflate
-            let shrunk = c.size.iter().any(|&s| s > 0.0 && s + 2.0 * c.inflate < 0.0);
-            if negative || shrunk {
+            if c.inside_out() {
                 inverted.push(number);
                 if first_inverted.is_empty() {
                     first_inverted = b.name.clone();
@@ -637,40 +646,21 @@ fn uv_bounds(m: &ModelDef, place: &str, path: &Path, report: &mut GraphicsReport
         return;
     };
     let mut which = Vec::new();
-    let mut number = 0;
     let mut worst = 0.0_f64;
     let mut worst_bone = String::new();
-    for bone in &m.bones {
-        for cube in &bone.cubes {
-            report.cubes += 1;
-            let over = match &cube.uv {
-                Some(CubeUv::Box(uv)) => box_faces(*uv, cube.size)
-                    .into_iter()
-                    .map(|(us, vs)| overflow(us, vs, w, h))
-                    .filter(|o| *o > BOX_TOLERANCE)
-                    .fold(0.0, f64::max),
-                Some(CubeUv::PerFace(faces)) => faces
-                    .iter()
-                    .map(|(_, [u, v], [fw, fh])| {
-                        overflow(
-                            (u.min(u + fw), u.max(u + fw)),
-                            (v.min(v + fh), v.max(v + fh)),
-                            w,
-                            h,
-                        )
-                    })
-                    .filter(|o| *o > FACE_TOLERANCE)
-                    .fold(0.0, f64::max),
-                None => 0.0,
-            };
-            if over > 0.0 {
-                which.push(number);
-                if over > worst {
-                    worst = over;
-                    worst_bone = bone.name.clone();
-                }
+    let cubes = m
+        .bones
+        .iter()
+        .flat_map(|b| b.cubes.iter().map(move |c| (b, c)));
+    for (number, (bone, cube)) in cubes.enumerate() {
+        report.cubes += 1;
+        let over = past(cube, w, h);
+        if over > 0.0 {
+            which.push(number);
+            if over > worst {
+                worst = over;
+                worst_bone = bone.name.clone();
             }
-            number += 1;
         }
     }
     if !which.is_empty() {
@@ -683,6 +673,38 @@ fn uv_bounds(m: &ModelDef, place: &str, path: &Path, report: &mut GraphicsReport
             which,
             model: path.to_path_buf(),
         });
+    }
+}
+
+/// Is all a model shows inside the canvas it says?
+pub fn canvas_holds(m: &ModelDef) -> bool {
+    let mut cubes = m.bones.iter().flat_map(|b| &b.cubes);
+    m.texture_size
+        .is_some_and(|[w, h]| cubes.all(|c| past(c, w, h) == 0.0))
+}
+
+/// How far a cube's faces reach past the canvas, more than what may be rounding.
+fn past(cube: &Cube, w: f64, h: f64) -> f64 {
+    match &cube.uv {
+        Some(CubeUv::Box(uv)) => box_faces(*uv, cube.size)
+            .into_iter()
+            .map(|(us, vs)| overflow(us, vs, w, h))
+            .filter(|o| *o > BOX_TOLERANCE)
+            .fold(0.0, f64::max),
+        Some(CubeUv::PerFace(faces)) => faces
+            .iter()
+            .map(|f| {
+                let ([u, v], [fw, fh]) = (f.at, f.size);
+                overflow(
+                    (u.min(u + fw), u.max(u + fw)),
+                    (v.min(v + fh), v.max(v + fh)),
+                    w,
+                    h,
+                )
+            })
+            .filter(|o| *o > FACE_TOLERANCE)
+            .fold(0.0, f64::max),
+        None => 0.0,
     }
 }
 

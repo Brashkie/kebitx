@@ -997,7 +997,7 @@ fn report_entry(entry: &str, pack: &LoadedPack, out: &mut Found) {
 }
 
 /// Where the game keeps packs, around a pack that is in one of those folders.
-fn packs_near(root: &Path) -> Vec<Pack> {
+pub(crate) fn packs_near(root: &Path) -> Vec<Pack> {
     let Some(parent) = root.parent() else {
         return Vec::new();
     };

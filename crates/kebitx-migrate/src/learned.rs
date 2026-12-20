@@ -14,10 +14,19 @@
 //! needs all of a block's states, and of the right type: those Java has nothing for take that
 //! state's value, which the game itself wrote.
 //!
+//! `biome` lines say which of Java's biomes each of Bedrock's numbers is. No file of either game
+//! says it, and it was proven by the games themselves. Since 1.18 both make the same biomes of the
+//! same seed: Java's own function was asked what there is at 748 040 places of a Bedrock world, and
+//! each number was one name (`seed`). The nether is not the same in both: there, each number was
+//! the one whose own blocks are in it (`blocks`); and what was left with one number and one name
+//! was paired (`rest`). The last two numbers are how many places, or blocks, agreed and how many
+//! there were.
+//!
 //! Each world adds to it. One that answers something else is not believed over the others nor
 //! the other way around: the state becomes disputed, and teaches nothing until that is settled.
 
 use crate::kept::{self, Being, Holder, Kept};
+use crate::meant::Meant;
 use crate::placed::{join_answers, Placed};
 use crate::states::{BlockState, GameProofs, JavaProps};
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,6 +59,10 @@ pub struct Learned {
     pub holders: BTreeMap<String, Holder>,
     /// Bedrock's entity -> how worlds save it (`kept::being_key`).
     pub beings: BTreeMap<String, Being>,
+    /// What Bedrock's numbers mean: see `crate::meant`.
+    pub meant: Meant,
+    /// Bedrock's number of a biome -> Java's name of it.
+    pub biomes: BTreeMap<u32, Biome>,
     /// Bedrock's blocks whose item worlds save without the block inside it.
     pub bare_items: BTreeSet<String>,
 }
@@ -58,6 +71,15 @@ pub struct Learned {
 /// at least. Fewer could be one structure under water.
 pub const ALWAYS_WET_SHARE: f64 = 0.999;
 pub const ALWAYS_WET_SEEN: u64 = 1000;
+
+/// Which of Java's biomes a number is, and what proved it: see the top of this file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Biome {
+    pub java: String,
+    pub how: String,
+    pub agreed: u64,
+    pub seen: u64,
+}
 
 /// What one world added.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -147,6 +169,23 @@ impl Learned {
                         return Err(bad());
                     }
                     out.bedrock_default.insert(block.to_string(), state);
+                }
+                ["rule" | "bits" | "twin" | "own" | "color", ..] => {
+                    out.meant.read(&fields).ok_or_else(bad)?;
+                }
+                ["biome", number, java, how @ ("seed" | "blocks" | "rest"), agreed, seen]
+                    if kept::plain(java) =>
+                {
+                    let number: u32 = number.parse().map_err(|_| bad())?;
+                    let biome = Biome {
+                        java: java.to_string(),
+                        how: how.to_string(),
+                        agreed: agreed.parse().map_err(|_| bad())?,
+                        seen: seen.parse().map_err(|_| bad())?,
+                    };
+                    if biome.agreed > biome.seen || out.biomes.insert(number, biome).is_some() {
+                        return Err(bad());
+                    }
                 }
                 ["bitem", item] if kept::plain(item) => {
                     out.bare_items.insert(item.to_string());
@@ -259,6 +298,13 @@ impl Learned {
         }
         for (block, (wet, all)) in &self.bedrock_wet {
             out.push_str(&format!("bwet\t{block}\t{wet}\t{all}\n"));
+        }
+        self.meant.write(&mut out);
+        for (number, b) in &self.biomes {
+            out.push_str(&format!(
+                "biome\t{number}\t{}\t{}\t{}\t{}\n",
+                b.java, b.how, b.agreed, b.seen
+            ));
         }
         for item in &self.bare_items {
             out.push_str(&format!("bitem\t{item}\n"));
@@ -826,6 +872,10 @@ mod tests {
         for (facing, number) in [("east", "0"), ("west", "1"), ("south", "2"), ("north", "3")] {
             assert_eq!(stairs.values[facing], number);
         }
+        // every biome is one name, and nearly all that was looked at said so
+        let names: BTreeSet<&str> = t.biomes.values().map(|b| b.java.as_str()).collect();
+        assert!(t.biomes.len() >= 60 && names.len() == t.biomes.len());
+        assert!(t.biomes.values().all(|b| b.agreed * 5 >= b.seen * 4));
         // no place and no name in it: only these kinds of line
         for line in EMBEDDED.lines().skip(1) {
             let kind = line.split('\t').next().unwrap_or("");
@@ -844,6 +894,12 @@ mod tests {
                         | "bdefault"
                         | "water"
                         | "dispute"
+                        | "rule"
+                        | "bits"
+                        | "twin"
+                        | "own"
+                        | "color"
+                        | "biome"
                 ),
                 "{line}"
             );

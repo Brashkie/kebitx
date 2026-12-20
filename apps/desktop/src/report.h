@@ -19,7 +19,7 @@ typedef struct {
     long broken;
     Row *rows; /* problems first, then the rest */
     size_t row_count;
-    Row *causes; /* one per thing to fix: count\twhat\tfix\tplaces, and perhaps \tview */
+    Row *causes; /* one per thing to fix: count\twhat\tfix\tplaces, and perhaps \tview\trepairs */
     size_t cause_count;
     char *fingerprint; /* a repair's preview: what applying it must match */
     char *backup;      /* a repair kept: where to undo it from */
@@ -27,6 +27,7 @@ typedef struct {
     char *details;     /* more of a world, one per line */
     char *package_file; /* a package made, or the folder of a world converted */
     int kept;          /* a repair: it stayed */
+    int repairable;    /* something in it can be repaired here; -1: it does not say */
     int cancelled;     /* an analysis stopped before its end */
     int nothing;       /* no pack, world or mods here: no verdict on anything */
     int inspect;       /* a world whose saved data can be read */

@@ -7,6 +7,60 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.12.0] - 2026-12-20
+
+### Added
+
+- **What is seen wrong, repaired.** Each finding of a model or an image that has a sure repair carries a wrench in the app: it is
+  seen **before and repaired**, in 3D and from the same place, and repaired by itself or with all the others. Faces that
+  flicker, faces past their image, stretched textures, cubes inside out, flipbooks that ask for frames that are not there,
+  materials neither the pack nor the game has, huge icons, and images that are not what their name says. The same check that found
+  it has to find it no more before it is offered; only what changes of a file is written, and every other byte stays; and as any
+  repair, it is backed up, analysed again, and undone. In the CLI, `kebitx repair <pack> --fix looks`.
+- **The whole add-on, as one thing.** A pack is checked with its partner, found by what their manifests ask for: entities no
+  resource pack draws, items whose icon is in no list, blocks with a texture or a model nobody has or that nothing says how to draw,
+  things drawn that nobody defines, a partner in an older version than is asked for, and packs it needs that are not there.
+- **Performance, seen as it happens.** A new place in the app shows what the processor and the memory of the computer are
+  doing, and what **Minecraft** (Bedrock or Java, found by itself when it is opened) and **Kebitx** take of them: two lines of
+  time, of two minutes, ten or an hour, with what each was at any moment under the pointer, and a table with the most memory
+  each has had, the graphics card (on Windows), the disk and how long it has been open. On top, in words: there is room to
+  spare, the processor is at its limit, memory is almost full. It asks the system only while it is looked at, needs no
+  permission, and tells nobody. On a phone an app can only see itself, and it says so.
+- **Move what is seen.** With the wheel pressed, or the right button, the model goes where the pointer does, up, down or to a side,
+  and from then on is turned around what is in the middle; the wheel brings nearer the place pointed at; Ctrl and the arrows;
+  and on a phone or a trackpad, two fingers.
+- **Biomes, both ways.** No file of either game says which of Java's biomes each of Bedrock's numbers is, and now it is
+  proven: since 1.18 both make the same biomes of the same seed, so Java's own function was asked what there is at 748 040 places
+  of a Bedrock world, and each number was one name. The nether's, by their own blocks. All 60 a world of 33 261 chunks
+  has: not one unknown.
+- **What numbers mean, counted in a world.** A vine has a wall behind it, a rail joins those beside it, water that flows is
+  one less deep than what it comes from: over some hundreds of thousands of blocks, the world itself says what each number is.
+  Vines, lichen and sculk, rails, trapdoors, doors, beds with their colour, cocoa, corals, buttons, torches on walls, dripstone, stems,
+  huge mushrooms, snow, crops, and water and lava that flow.
+- `kebitx_repair_plan_of`, `kebitx_repair_view` and `kebitx_view_slide` in the C ABI.
+
+### Changed
+
+- **Bedrock to Java: of a world of 1 227 million blocks, those that lose a detail go from 6 826 448 to 22 608, and those left as
+  air from 22 649 to 348.** Taken to Java and back to Bedrock, 99.98 % of the blocks are the same to the last state, and most
+  of the rest are older ways to write the same.
+- **Java to Bedrock:** the same world, 4 659 293 to 2 162 and 1 223 to 120. Beds and double slabs are written too.
+- **Bedrock to Java is over three times as fast, with a third of the memory:** that world, with every block read back, goes from 21 s and
+  1 273 MB to 5.8 s and 420 MB. **Java to Bedrock,** from 23 s and 1 757 MB to 15.6 s and 680 MB, and the world it writes
+  takes 156 MB on the disk and not 859: its blocks are compressed as the game's own are.
+- Worlds on the first screen come from the last one played, and say how long ago that was; and of each path, its end, which
+  is what tells it from others.
+- After a repair is undone there is a **Back** to the report.
+- The app reads each file of a pack once, and checks everything at the same time.
+
+### Fixed
+
+- **The upper half of every door looked the wrong way in Java.** Bedrock keeps where a door looks and whether it is open in its
+  lower half, and its hinges in the upper one; Java, all of it in both. They are joined now.
+- Outlines were taken for cubes inside out. A cube with its three sizes negative is how authors draw an outline around
+  something: it is no defect now, and it is drawn as in the game. One turned on two axes is as any other, too.
+- `uv_rotation` was not read: a face turned on its picture was shown, and compared, as if it was not.
+
 ## [2.11.0] - 2026-12-19
 
 ### Added
@@ -663,7 +717,8 @@ packs and mods to Bedrock. It is written in Rust with the standard library only.
 - Java shaders have no general Bedrock equivalent.
 - The tests were run on Windows by the author. Linux and macOS are covered by CI.
 
-[Unreleased]: https://github.com/Brashkie/kebitx/compare/v2.11.0...HEAD
+[Unreleased]: https://github.com/Brashkie/kebitx/compare/v2.12.0...HEAD
+[2.12.0]: https://github.com/Brashkie/kebitx/compare/v2.11.0...v2.12.0
 [2.11.0]: https://github.com/Brashkie/kebitx/compare/v2.10.0...v2.11.0
 [2.10.0]: https://github.com/Brashkie/kebitx/compare/v2.9.0...v2.10.0
 [2.9.0]: https://github.com/Brashkie/kebitx/compare/v2.8.0...v2.9.0

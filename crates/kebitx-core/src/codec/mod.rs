@@ -7,7 +7,7 @@
 
 mod deflate;
 pub mod inflate;
-pub use deflate::deflate;
+pub use deflate::{deflate, deflate_into, Effort};
 pub mod jpeg;
 pub mod png;
 pub mod tga;
@@ -172,10 +172,16 @@ pub fn adler32_rust(data: &[u8]) -> u32 {
 
 /// A zlib stream of `data`.
 pub fn zlib_compress(data: &[u8]) -> Vec<u8> {
-    let mut out = vec![0x78, 0x01];
-    out.extend(deflate(data));
-    out.extend(adler32(data).to_be_bytes());
+    let mut out = Vec::with_capacity(data.len() / 4 + 64);
+    zlib_into(data, Effort::SMALL, &mut out);
     out
+}
+
+/// The same, after what `out` has, with as much effort as is asked for.
+pub fn zlib_into(data: &[u8], effort: Effort, out: &mut Vec<u8>) {
+    out.extend_from_slice(&[0x78, 0x01]);
+    deflate_into(data, effort, out);
+    out.extend_from_slice(&adler32(data).to_be_bytes());
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ use crate::vm::{Machine, V};
 use kebitx_core::animation::{Animation, Does, Frames};
 use kebitx_core::i18n::tr;
 use kebitx_core::mesh::{side_uv, Side, SIDES};
-use kebitx_core::parser::model::{Bone, Cube, CubeUv, ModelDef};
+use kebitx_core::parser::model::{Bone, Cube, CubeUv, FaceUv, ModelDef};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const LAYER: &str = "net/minecraft/client/model/geom/builders/LayerDefinition";
@@ -452,7 +452,12 @@ fn cube(v: &V, at: [f64; 3]) -> Option<Cube> {
         } else {
             (a, b)
         };
-        Some((s.name().to_string(), a, [b[0] - a[0], b[1] - a[1]]))
+        Some(FaceUv {
+            name: s.name().to_string(),
+            at: a,
+            size: [b[0] - a[0], b[1] - a[1]],
+            turns: 0,
+        })
     });
     out.uv = Some(CubeUv::PerFace(sides.collect()));
     out.mirror = false;

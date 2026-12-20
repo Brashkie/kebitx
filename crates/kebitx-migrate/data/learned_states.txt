@@ -4568,6 +4568,199 @@ bwet	tube_coral_wall_fan	2850	2850
 bwet	waxed_copper_grate	16	36553
 bwet	waxed_oxidized_cut_copper_stairs	737	18503
 bwet	wooden_door	10	338
+bits	vine	vine_direction_bits	-	1=south,2=west,4=north,8=east	world	71575	72681
+bits	sculk_vein,glow_lichen,resin_clump	multi_face_direction_bits	-	1=down,16=north,2=up,32=east,4=south,8=west	world	130716	131924
+rule	*_bed	direction	facing	0=south,1=west,2=north,3=east	world	276	277
+rule	*_bed	head_piece_bit	part	0=foot,1=head	world	84	85
+rule	cocoa	direction	facing	0=south,1=west,2=north,3=east	world	290	290
+rule	*_wall_fan	coral_direction	facing	0=west,1=east,2=north,3=south	world	8434	8718
+rule	*trapdoor	direction	facing	0=east,1=west,2=south,3=north	world	344	367
+rule	*_door	minecraft:cardinal_direction	facing	east=north,north=west,south=east,west=south	world	13	17
+rule	*_door	door_hinge_bit	hinge	0=left,1=right	world	26	26
+rule	*	upper_block_bit	half	0=lower,1=upper	world	35286	35391
+rule	pale_moss_carpet	upper_block_bit	bottom	0=true,1=false	words	0	0
+rule	pointed_dripstone	hanging	vertical_direction	0=up,1=down	world	59565	59571
+rule	*rail	rail_direction	shape	0=north_south,1=east_west,6=south_east,7=south_west,8=north_west,9=north_east	world	21696	21831
+rule	water,lava	liquid_depth	level	0=0,1=1,10=10,11=11,12=12,13=13,14=14,15=15,2=2,3=3,4=4,5=5,6=6,7=7,8=8,9=9	world	373584	379474
+rule	snow	height	layers	0=1,1=2,2=3,3=4,4=5,5=6,6=7,7=8	order	0	0
+rule	farmland	moisturized_amount	moisture	0=0,1=1,2=2,3=3,4=4,5=5,6=6,7=7	order	0	0
+rule	*_button	facing_direction	facing	2=north,3=south,4=west,5=east	world	91	91
+rule	*_button	facing_direction	face	0=ceiling,1=floor,2=wall,3=wall,4=wall,5=wall	world	464	464
+rule	bamboo	bamboo_stalk_thickness	age	thick=1,thin=0	words	0	0
+rule	bamboo	age_bit	stage	0=0,1=1	rest	0	0
+rule	*_wall	wall_post_bit	up	0=false,1=true	rest	0	0
+rule	scaffolding	stability	distance	0=0,1=1,2=2,3=3,4=4,5=5,6=6,7=7	order	0	0
+rule	*_stairs	minecraft:corner	shape	inner_left=inner_left,inner_right=inner_right,none=straight,outer_left=outer_left,outer_right=outer_right	words	0	0
+rule	*_wall	wall_connection_type_north	north	none=none,short=low,tall=tall	words	0	0
+rule	redstone_wire	redstone_north	north	none=none,side=side,up=up	words	0	0
+rule	*_wall	wall_connection_type_east	east	none=none,short=low,tall=tall	words	0	0
+rule	redstone_wire	redstone_east	east	none=none,side=side,up=up	words	0	0
+rule	*_wall	wall_connection_type_south	south	none=none,short=low,tall=tall	words	0	0
+rule	redstone_wire	redstone_south	south	none=none,side=side,up=up	words	0	0
+rule	*_wall	wall_connection_type_west	west	none=none,short=low,tall=tall	words	0	0
+rule	redstone_wire	redstone_west	west	none=none,side=side,up=up	words	0	0
+rule	redstone_wire	redstone_signal	power	0=0,1=1,10=10,11=11,12=12,13=13,14=14,15=15,2=2,3=3,4=4,5=5,6=6,7=7,8=8,9=9	order	0	0
+rule	wheat,carrots,potatoes,melon_stem,pumpkin_stem	growth	age	0=0,1=1,2=2,3=3,4=4,5=5,6=6,7=7	order	0	0
+rule	suspicious_sand,suspicious_gravel	brushed_progress	dusted	0=0,1=1,2=2,3=3	order	0	0
+rule	*_button	button_pressed_bit	powered	0=false,1=true	words	0	0
+rule	hopper	toggle_bit	enabled	0=true,1=false	rest	0	0
+rule	dispenser,dropper	facing_direction	facing	0=down,1=up	rest	0	0
+rule	campfire,soul_campfire	extinguished	lit	0=true,1=false	words	0	0
+rule	sculk_sensor,calibrated_sculk_sensor	sculk_sensor_phase	sculk_sensor_phase	0=inactive,1=active,2=cooldown	order	0	0
+rule	trial_spawner	trial_spawner_state	trial_spawner_state	0=inactive,1=waiting_for_players,2=active,3=waiting_for_reward_ejection,4=ejecting_reward,5=cooldown	order	0	0
+rule	hopper	facing_direction	facing	0=down	rest	0	0
+twin	seagrass[sea_grass_type=double_top]	tall_seagrass[half=upper]	world	56907	57705
+twin	seagrass[sea_grass_type=double_bot]	tall_seagrass[half=lower]	world	56907	57129
+twin	torch[torch_facing_direction=north]	wall_torch[facing=south]	world	550	557
+twin	soul_torch[torch_facing_direction=north]	soul_wall_torch[facing=south]	world	550	557
+twin	copper_torch[torch_facing_direction=north]	copper_wall_torch[facing=south]	world	550	557
+twin	redstone_torch[torch_facing_direction=north]	redstone_wall_torch[facing=south,lit=true]	world	550	557
+twin	unlit_redstone_torch[torch_facing_direction=north]	redstone_wall_torch[facing=south,lit=false]	world	550	557
+twin	torch[torch_facing_direction=south]	wall_torch[facing=north]	world	592	599
+twin	soul_torch[torch_facing_direction=south]	soul_wall_torch[facing=north]	world	592	599
+twin	copper_torch[torch_facing_direction=south]	copper_wall_torch[facing=north]	world	592	599
+twin	redstone_torch[torch_facing_direction=south]	redstone_wall_torch[facing=north,lit=true]	world	592	599
+twin	unlit_redstone_torch[torch_facing_direction=south]	redstone_wall_torch[facing=north,lit=false]	world	592	599
+twin	torch[torch_facing_direction=east]	wall_torch[facing=west]	world	549	554
+twin	soul_torch[torch_facing_direction=east]	soul_wall_torch[facing=west]	world	549	554
+twin	copper_torch[torch_facing_direction=east]	copper_wall_torch[facing=west]	world	549	554
+twin	redstone_torch[torch_facing_direction=east]	redstone_wall_torch[facing=west,lit=true]	world	549	554
+twin	unlit_redstone_torch[torch_facing_direction=east]	redstone_wall_torch[facing=west,lit=false]	world	549	554
+twin	torch[torch_facing_direction=west]	wall_torch[facing=east]	world	608	613
+twin	soul_torch[torch_facing_direction=west]	soul_wall_torch[facing=east]	world	608	613
+twin	copper_torch[torch_facing_direction=west]	copper_wall_torch[facing=east]	world	608	613
+twin	redstone_torch[torch_facing_direction=west]	redstone_wall_torch[facing=east,lit=true]	world	608	613
+twin	unlit_redstone_torch[torch_facing_direction=west]	redstone_wall_torch[facing=east,lit=false]	world	608	613
+twin	big_dripleaf[big_dripleaf_head=0]	big_dripleaf_stem	world	2271	2272
+twin	melon_stem[facing_direction=2]	attached_melon_stem[facing=north]	rest	0	0
+twin	melon_stem[facing_direction=3]	attached_melon_stem[facing=south]	world	7	7
+twin	melon_stem[facing_direction=4]	attached_melon_stem[facing=west]	world	150	150
+twin	melon_stem[facing_direction=5]	attached_melon_stem[facing=east]	world	172	204
+twin	pumpkin_stem[facing_direction=2]	attached_pumpkin_stem[facing=north]	rest	0	0
+twin	pumpkin_stem[facing_direction=3]	attached_pumpkin_stem[facing=south]	world	7	7
+twin	pumpkin_stem[facing_direction=4]	attached_pumpkin_stem[facing=west]	world	150	150
+twin	pumpkin_stem[facing_direction=5]	attached_pumpkin_stem[facing=east]	world	172	204
+twin	cave_vines_body_with_berries	cave_vines_plant[berries=true]	words	0	0
+twin	cave_vines_head_with_berries	cave_vines[berries=true]	words	0	0
+twin	chain	iron_chain	words	0	0
+twin	wooden_door	oak_door	words	0	0
+twin	redstone_wire	redstone_wire	words	0	0
+twin	normal_stone_slab	stone_slab	words	0	0
+twin	stonecutter_block	stonecutter	words	0	0
+twin	undyed_shulker_box	shulker_box	words	0	0
+twin	bed	white_bed	words	0	0
+twin	brown_mushroom_block[huge_mushroom_bits=1]	brown_mushroom_block[down=false,east=false,north=true,south=false,up=true,west=true]	world	1658	1716
+twin	red_mushroom_block[huge_mushroom_bits=1]	red_mushroom_block[down=false,east=false,north=true,south=false,up=true,west=true]	world	1658	1716
+twin	brown_mushroom_block[huge_mushroom_bits=2]	brown_mushroom_block[down=false,east=false,north=true,south=false,up=true,west=false]	world	632	652
+twin	red_mushroom_block[huge_mushroom_bits=2]	red_mushroom_block[down=false,east=false,north=true,south=false,up=true,west=false]	world	632	652
+twin	brown_mushroom_block[huge_mushroom_bits=3]	brown_mushroom_block[down=false,east=true,north=true,south=false,up=true,west=false]	world	1735	1758
+twin	red_mushroom_block[huge_mushroom_bits=3]	red_mushroom_block[down=false,east=true,north=true,south=false,up=true,west=false]	world	1735	1758
+twin	brown_mushroom_block[huge_mushroom_bits=4]	brown_mushroom_block[down=false,east=false,north=false,south=false,up=true,west=true]	world	615	643
+twin	red_mushroom_block[huge_mushroom_bits=4]	red_mushroom_block[down=false,east=false,north=false,south=false,up=true,west=true]	world	615	643
+twin	brown_mushroom_block[huge_mushroom_bits=5]	brown_mushroom_block[down=false,east=false,north=false,south=false,up=true,west=false]	world	0	0
+twin	red_mushroom_block[huge_mushroom_bits=5]	red_mushroom_block[down=false,east=false,north=false,south=false,up=true,west=false]	world	0	0
+twin	brown_mushroom_block[huge_mushroom_bits=6]	brown_mushroom_block[down=false,east=true,north=false,south=false,up=true,west=false]	world	647	661
+twin	red_mushroom_block[huge_mushroom_bits=6]	red_mushroom_block[down=false,east=true,north=false,south=false,up=true,west=false]	world	647	661
+twin	brown_mushroom_block[huge_mushroom_bits=7]	brown_mushroom_block[down=false,east=false,north=false,south=true,up=true,west=true]	world	1644	1700
+twin	red_mushroom_block[huge_mushroom_bits=7]	red_mushroom_block[down=false,east=false,north=false,south=true,up=true,west=true]	world	1644	1700
+twin	brown_mushroom_block[huge_mushroom_bits=8]	brown_mushroom_block[down=false,east=false,north=false,south=true,up=true,west=false]	world	631	647
+twin	red_mushroom_block[huge_mushroom_bits=8]	red_mushroom_block[down=false,east=false,north=false,south=true,up=true,west=false]	world	631	647
+twin	brown_mushroom_block[huge_mushroom_bits=9]	brown_mushroom_block[down=false,east=true,north=false,south=true,up=true,west=false]	world	1714	1740
+twin	red_mushroom_block[huge_mushroom_bits=9]	red_mushroom_block[down=false,east=true,north=false,south=true,up=true,west=false]	world	1714	1740
+twin	mushroom_stem[huge_mushroom_bits=10]	mushroom_stem[down=false,east=true,north=true,south=true,up=false,west=true]	words	0	0
+twin	seagrass[sea_grass_type=default]	seagrass	words	0	0
+twin	torch[torch_facing_direction=top]	torch	world	1267	1267
+twin	soul_torch[torch_facing_direction=top]	soul_torch	world	1267	1267
+twin	copper_torch[torch_facing_direction=top]	copper_torch	world	1267	1267
+twin	torch[torch_facing_direction=unknown]	torch	words	0	0
+twin	redstone_torch[torch_facing_direction=top]	redstone_torch[lit=true]	words	0	0
+twin	unlit_redstone_torch[torch_facing_direction=top]	redstone_torch[lit=false]	words	0	0
+twin	big_dripleaf[big_dripleaf_head=1]	big_dripleaf	world	61	61
+twin	melon_stem[facing_direction=0]	melon_stem	rest	0	0
+twin	pumpkin_stem[facing_direction=0]	pumpkin_stem	rest	0	0
+own	coral_fan_direction
+own	covered_bit
+own	dead_bit
+own	deprecated
+own	infiniburn_bit
+own	stability_check
+own	update_bit
+color	0	white	game
+color	1	orange	game
+color	2	magenta	order
+color	3	light_blue	game
+color	4	yellow	game
+color	5	lime	order
+color	6	pink	game
+color	7	gray	game
+color	8	light_gray	game
+color	9	cyan	game
+color	10	purple	order
+color	11	blue	game
+color	12	brown	game
+color	13	green	order
+color	14	red	game
+color	15	black	game
+biome	0	ocean	seed	21185	21276
+biome	1	plains	seed	87545	106274
+biome	2	desert	seed	32456	32583
+biome	3	windswept_hills	seed	594	595
+biome	4	forest	seed	63056	63921
+biome	5	taiga	seed	9773	10073
+biome	6	swamp	seed	5329	5433
+biome	7	river	seed	37867	38628
+biome	8	nether_wastes	rest	5448	5448
+biome	9	the_end	rest	27344	27344
+biome	11	frozen_river	seed	2408	2480
+biome	12	snowy_plains	seed	10572	10638
+biome	14	mushroom_fields	seed	24	24
+biome	16	beach	seed	22961	23652
+biome	21	jungle	seed	12621	12635
+biome	23	sparse_jungle	seed	4302	4306
+biome	24	deep_ocean	seed	5024	5025
+biome	25	stony_shore	seed	7458	7557
+biome	26	snowy_beach	seed	1675	1675
+biome	27	birch_forest	seed	14890	15114
+biome	29	dark_forest	seed	19890	20021
+biome	30	snowy_taiga	seed	501	501
+biome	32	old_growth_pine_taiga	seed	458	458
+biome	34	windswept_forest	seed	1219	1223
+biome	35	savanna	seed	17481	17670
+biome	36	savanna_plateau	seed	3272	3318
+biome	37	badlands	seed	4510	4510
+biome	38	wooded_badlands	seed	3259	3259
+biome	40	warm_ocean	seed	28774	28899
+biome	42	lukewarm_ocean	seed	20286	20286
+biome	43	deep_lukewarm_ocean	seed	9335	9335
+biome	44	cold_ocean	seed	67874	68601
+biome	45	deep_cold_ocean	seed	19432	19457
+biome	46	frozen_ocean	seed	4320	4393
+biome	47	deep_frozen_ocean	seed	1379	1380
+biome	48	bamboo_jungle	seed	8473	8548
+biome	129	sunflower_plains	seed	9872	10518
+biome	131	windswept_gravelly_hills	seed	1813	2232
+biome	132	flower_forest	seed	16398	16632
+biome	140	ice_spikes	seed	2325	2325
+biome	155	old_growth_birch_forest	seed	12697	13138
+biome	160	old_growth_spruce_taiga	seed	2625	2625
+biome	163	windswept_savanna	seed	648	648
+biome	165	eroded_badlands	seed	216	216
+biome	178	soul_sand_valley	blocks	572153	592193
+biome	179	crimson_forest	blocks	211024	219132
+biome	180	warped_forest	blocks	102848	106216
+biome	181	basalt_deltas	blocks	448307	456166
+biome	182	jagged_peaks	seed	4774	4776
+biome	183	frozen_peaks	seed	2957	3063
+biome	184	snowy_slopes	seed	1720	1741
+biome	185	grove	seed	7321	7371
+biome	186	meadow	seed	8419	8551
+biome	187	lush_caves	seed	9878	9947
+biome	188	dripstone_caves	seed	22138	22454
+biome	189	stony_peaks	seed	531	532
+biome	190	deep_dark	seed	9507	9583
+biome	191	mangrove_swamp	seed	24	24
+biome	192	cherry_grove	seed	7712	8175
+biome	193	pale_garden	seed	3096	3101
 bitem	bed
 bitem	beetroot
 bitem	brewing_stand

@@ -18,12 +18,16 @@
 //!
 //! A real world can prove far more: see [`crate::placed`].
 //!
+//! - [`Kind::World`]: what a world shows of a number by the blocks around it, or the values
+//!   of both sides say: see [`crate::meant`].
+//!
 //! Anything else is unknown, and said to be. What a number means is never guessed:
 //! `facing_direction` and `direction` mean different things on different blocks.
 //!
 //! This goes from Bedrock to Java for now, and reads only.
 
 use crate::blocks::BlockTable;
+use crate::meant::{by_order, by_words, Meant};
 use kebitx_core::codec::inflate::gunzip;
 use kebitx_core::json::{self, Json};
 use kebitx_core::nbt::{read_compound_big, read_compound_network, Nbt};
@@ -395,6 +399,7 @@ pub fn game_proofs(install: &Path) -> GameProofs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Game,
+    World,
     Inferred,
     Words,
 }
@@ -559,8 +564,16 @@ pub fn java_props(jar: &crate::java::JavaJar) -> JavaProps {
         .filter(|n| n.starts_with("data/minecraft/structure/") && n.ends_with(".nbt"))
         .cloned()
         .collect();
-    for name in &structures {
-        add_palettes(jar.read(name).as_deref().unwrap_or_default(), &mut out);
+    let shown = kebitx_core::par::par_map(&structures, |name| {
+        let mut one = JavaProps::new();
+        add_palettes(jar.read(name).as_deref().unwrap_or_default(), &mut one);
+        one
+    });
+    for (block, props) in shown.into_iter().flatten() {
+        let all = out.entry(block).or_default();
+        for (prop, values) in props {
+            all.entry(prop).or_default().extend(values);
+        }
     }
     let names: Vec<String> = jar
         .zip
@@ -609,6 +622,10 @@ pub struct StateTable {
     pub java: JavaProps,
     /// Bedrock's state -> Java's, the reverse of `proofs.pairs`.
     exact: HashMap<BlockState, BlockState>,
+    /// What worlds showed of what numbers mean.
+    pub meant: Meant,
+    /// Bedrock's block -> its states and the values worlds have them with.
+    values: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
 }
 
 impl StateTable {
@@ -637,12 +654,82 @@ impl StateTable {
             rules,
             java,
             exact,
+            meant: Meant::default(),
+            values: BTreeMap::new(),
         }
+    }
+
+    /// With what worlds showed of what numbers mean, and the values each state has been seen with.
+    pub fn knowing(mut self, learned: &crate::learned::Learned) -> Self {
+        self.meant = learned.meant.clone();
+        self.values = learned
+            .bedrock
+            .iter()
+            .map(|(block, states)| {
+                let each = states
+                    .iter()
+                    .map(|(s, (_, values))| (s.clone(), values.clone()));
+                (block.clone(), each.collect())
+            })
+            .collect();
+        self
+    }
+
+    /// Java's properties for one of Bedrock's states on a block, surest first: what the game
+    /// converted there, what a world shows, what the game converted on others, what words say.
+    pub fn properties_of(
+        &self,
+        java_block: &str,
+        bedrock_block: &str,
+        state: &str,
+        value: &str,
+    ) -> Option<(Vec<(String, String)>, Kind)> {
+        let one = |(p, v, kind): (String, String, Kind)| (vec![(p, v)], kind);
+        let said = self.translate(java_block, state, value);
+        if said.as_ref().is_some_and(|s| s.2 == Kind::Game) {
+            return said.map(one);
+        }
+        let props = self.java.get(java_block)?;
+        if let Some(shown) = self.meant.java_of(java_block, props, state, value) {
+            return Some((shown, Kind::World));
+        }
+        said.map(one).or_else(|| {
+            let seen = self.values.get(bedrock_block)?.get(state)?;
+            let (p, v) =
+                by_order(seen, props, value).or_else(|| by_words(state, seen, props, value))?;
+            Some((vec![(p, v)], Kind::Words))
+        })
     }
 
     /// The Java state the game itself made of exactly this one, if it did.
     pub fn exact_java(&self, bedrock: &BlockState) -> Option<&BlockState> {
         self.exact.get(bedrock)
+    }
+
+    /// The way back of what is worked out from the values alone.
+    pub fn back_by_values(
+        &self,
+        java_block: &str,
+        bedrock_block: &str,
+        prop: &str,
+        value: &str,
+    ) -> Option<(String, String)> {
+        let props = self.java.get(java_block)?;
+        let mut found = self
+            .values
+            .get(bedrock_block)?
+            .iter()
+            .filter_map(|(state, seen)| {
+                let is_it = |w: &&String| {
+                    let java = by_order(seen, props, w).or_else(|| by_words(state, seen, props, w));
+                    java.is_some_and(|(p, v)| p == prop && v == value)
+                };
+                Some((state.clone(), seen.iter().find(is_it)?.clone()))
+            });
+        match (found.next(), found.next()) {
+            (Some(one), None) => Some(one),
+            _ => None,
+        }
     }
 
     /// Java's property for one of Bedrock's states on a block; `None` if nothing says.
@@ -737,8 +824,10 @@ pub fn coverage(
         }
         let mut worst = Some(Kind::Game);
         for (s, v) in &state.props {
-            match states.translate(&pair.java, s, v) {
-                Some((_, _, kind)) => worst = worst.map(|w| w.max(kind)),
+            let own = states.meant.own.contains(s);
+            match states.properties_of(&pair.java, &state.block, s, v) {
+                Some((_, kind)) => worst = worst.map(|w| w.max(kind)),
+                None if own => {}
                 None => {
                     worst = None;
                     let (total, blocks) = out.stopped.entry(s.clone()).or_default();
@@ -749,7 +838,7 @@ pub fn coverage(
         }
         match worst {
             Some(Kind::Game) => out.proven += count,
-            Some(Kind::Inferred | Kind::Words) => out.likely += count,
+            Some(_) => out.likely += count,
             None => out.unknown += count,
         }
     }

@@ -1,17 +1,38 @@
 //! DEFLATE, written: LZ77 matches found through hash chains, and each block in the cheapest of the
 //! three ways the format has: as it is, with the fixed Huffman code, or with codes of its own.
 //! Not the smallest output possible, always a valid one, and the same for the same input.
+//!
+//! What makes it fast, each measured on a world's chunks:
+//!
+//! - **Four bytes to a hash, not three.** A match of three saves next to nothing, and three bytes
+//!   share their chain with far more places that lead nowhere.
+//! - **The end of a match is looked at first.** A place is worth measuring only if it goes past the
+//!   best so far, so the four bytes that would make it longer are compared before any other.
+//! - **The tables are kept from one input to the next,** and not cleared: places go on counting
+//!   from where the last input ended, and what is before its start is no place of this one.
+//! - **Inside a long match** only its first and last places are remembered: what is like its middle is
+//!   like its start too.
+
+use std::cell::RefCell;
 
 const WINDOW: usize = 32768;
 const HASH_BITS: u32 = 15;
-const NONE: u32 = u32::MAX;
 const MIN_MATCH: usize = 3;
+/// The bytes a hash is made of: the shortest match looked for.
+const HASHED: usize = 4;
 const MAX_MATCH: usize = 258;
-/// How many earlier places with the same three bytes are tried, and the length that is enough.
-const CHAIN: usize = 48;
-const NICE: usize = 96;
-/// A match this long is taken with no look at whether the next byte starts a longer one.
-const LAZY: usize = 16;
+/// How much is tried before a match is taken: more is smaller, and slower.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Effort {
+    /// How many earlier places with the same four bytes are looked at.
+    pub chain: usize,
+    /// The length that is enough.
+    pub nice: usize,
+    /// A match this long is taken with no look at whether the next byte starts a longer one.
+    pub lazy: usize,
+}
+/// Of a longer match, so many places from each end are remembered.
+const ENDS: usize = 16;
 /// Literals and matches of a block: past these its codes would fit what comes worse.
 const BLOCK: usize = 1 << 15;
 /// In a token: a match, its length less 3 in 8 bits and its distance less 1 in 16.
@@ -72,6 +93,7 @@ struct BitWriter {
 
 impl BitWriter {
     /// At most 32 bits at once.
+    #[inline(always)]
     fn put(&mut self, value: u32, n: u32) {
         self.buf |= u64::from(value) << self.count;
         self.count += n;
@@ -238,7 +260,9 @@ fn run_lengths(lens: &[u8]) -> Vec<(u8, u8, u8)> {
 
 /// What a block has: literals, as their byte, and matches, as a length and a distance.
 struct Block {
-    tokens: Vec<u32>,
+    tokens: Box<[u32; BLOCK]>,
+    /// How many of them there are: less than `BLOCK`.
+    count: usize,
     lit: [u32; LITERALS],
     dist: [u32; DISTANCES],
     extra: u64,
@@ -248,17 +272,25 @@ struct Block {
 impl Block {
     fn new() -> Self {
         Block {
-            tokens: Vec::with_capacity(BLOCK),
+            tokens: Box::new([0; BLOCK]),
+            count: 0,
             lit: [0; LITERALS],
             dist: [0; DISTANCES],
             extra: 0,
             start: 0,
         }
     }
+    #[inline(always)]
+    fn add(&mut self, token: u32) {
+        self.tokens[self.count % BLOCK] = token;
+        self.count += 1;
+    }
+    #[inline(always)]
     fn literal(&mut self, byte: u8) {
         self.lit[usize::from(byte)] += 1;
-        self.tokens.push(u32::from(byte));
+        self.add(u32::from(byte));
     }
+    #[inline(always)]
     fn found(&mut self, length: usize, distance: usize) {
         let (l, d) = (
             usize::from(LEN_CODE[length - MIN_MATCH]),
@@ -267,8 +299,7 @@ impl Block {
         self.lit[257 + l] += 1;
         self.dist[d] += 1;
         self.extra += u64::from(LEN_EXTRA[l]) + u64::from(DIST_EXTRA[d]);
-        self.tokens
-            .push(MATCH | ((length - MIN_MATCH) as u32) << 16 | (distance - 1) as u32);
+        self.add(MATCH | ((length - MIN_MATCH) as u32) << 16 | (distance - 1) as u32);
     }
 
     /// Writes the block, in the cheapest form; `data` is what it stands for.
@@ -343,7 +374,7 @@ impl Block {
             self.tokens_with(w, &lit, &dist);
         }
         let start = self.start + data.len();
-        self.tokens.clear();
+        self.count = 0;
         self.lit = [0; LITERALS];
         self.dist = [0; DISTANCES];
         self.extra = 0;
@@ -356,7 +387,7 @@ impl Block {
         lit: &Codes<L>,
         dist: &Codes<D>,
     ) {
-        for token in &self.tokens {
+        for token in &self.tokens[..self.count] {
             if token & MATCH == 0 {
                 let s = *token as usize;
                 w.put(u32::from(lit.bits[s]), u32::from(lit.lens[s]));
@@ -384,62 +415,137 @@ impl Block {
     }
 }
 
-/// The earlier places with the same three bytes, the latest first.
+/// The earlier places with the same four bytes, the latest first.
 struct Chains {
-    head: Vec<u32>,
+    /// By hash: the latest place, counted from the first input of this thread. Less than `base`:
+    /// none of this one.
+    head: Box<[u32; 1 << HASH_BITS]>,
     /// By place in the window: the one before it in its chain.
-    prev: Vec<u32>,
+    prev: Box<[u32; WINDOW]>,
+    base: u32,
 }
 
 impl Chains {
-    fn hash(data: &[u8], at: usize) -> Option<usize> {
-        let b = data.get(at..at + MIN_MATCH)?;
-        let three = u32::from(b[0]) | u32::from(b[1]) << 8 | u32::from(b[2]) << 16;
-        Some((three.wrapping_mul(0x9E37_79B1) >> (32 - HASH_BITS)) as usize)
-    }
-    fn insert(&mut self, data: &[u8], at: usize) {
-        if let Some(hash) = Self::hash(data, at) {
-            self.prev[at % WINDOW] = self.head[hash];
-            self.head[hash] = at as u32;
+    fn new() -> Self {
+        Chains {
+            head: Box::new([0; 1 << HASH_BITS]),
+            prev: Box::new([0; WINDOW]),
+            base: 1,
         }
     }
-    /// The longest match for what starts at `at`, if one is longer than `over`.
-    fn longest(&self, data: &[u8], at: usize, over: usize) -> Option<(usize, usize)> {
+
+    /// Makes room for an input of this size after the last one.
+    fn begin(&mut self, size: usize) {
+        if u32::MAX as usize - (self.base as usize) < size + WINDOW {
+            *self = Chains::new();
+        }
+    }
+
+    #[inline(always)]
+    fn four(data: &[u8], at: usize) -> Option<u32> {
+        let b: &[u8; HASHED] = data.get(at..at + HASHED)?.try_into().ok()?;
+        Some(u32::from_le_bytes(*b))
+    }
+
+    #[inline(always)]
+    fn hash(four: u32) -> usize {
+        (four.wrapping_mul(0x9E37_79B1) >> (32 - HASH_BITS)) as usize
+    }
+
+    #[inline(always)]
+    fn insert(&mut self, data: &[u8], at: usize) {
+        if let Some(four) = Self::four(data, at) {
+            let hash = Self::hash(four);
+            self.prev[at % WINDOW] = self.head[hash];
+            self.head[hash] = self.base + at as u32;
+        }
+    }
+
+    /// The longest match for what starts at `at`, if one is longer than `over`; and `at` is
+    /// remembered for what comes.
+    #[inline(always)]
+    fn longest(
+        &mut self,
+        data: &[u8],
+        at: usize,
+        over: usize,
+        effort: Effort,
+    ) -> Option<(usize, usize)> {
+        let four = Self::four(data, at)?;
+        let hash = Self::hash(four);
+        let mut candidate = self.head[hash];
+        self.prev[at % WINDOW] = candidate;
+        let now = self.base + at as u32;
+        self.head[hash] = now;
         let most = (data.len() - at).min(MAX_MATCH);
-        if most <= over {
+        let mut best = over.max(HASHED - 1);
+        if best >= most {
             return None;
         }
         let here = &data[at..at + most];
-        let (mut best, mut from) = (over.max(MIN_MATCH - 1), None);
-        let mut candidate = self.head[Self::hash(data, at)?];
-        for _ in 0..CHAIN {
-            let place = candidate as usize;
-            if candidate == NONE || place >= at || at - place > WINDOW || best >= most {
+        let enough = effort.nice.min(most);
+        // the four bytes that end just past the best so far
+        let mut end = Self::four(here, best + 1 - HASHED)?;
+        let mut from = None;
+        for _ in 0..effort.chain {
+            let back = now.wrapping_sub(candidate) as usize;
+            if candidate < self.base || back == 0 || back > WINDOW {
                 break;
             }
-            // only one that goes on past the best so far is worth measuring
-            if data[place + best] == here[best] {
+            let place = at - back;
+            if Self::four(data, place + best + 1 - HASHED) == Some(end) {
                 let length = same_bytes(&data[place..place + most], here);
                 if length > best {
-                    best = length;
-                    from = Some(place);
-                    if length >= NICE.min(most) {
+                    (best, from) = (length, Some(back));
+                    if length >= enough {
                         break;
                     }
+                    end = Self::four(here, best + 1 - HASHED)?;
                 }
             }
-            let before = self.prev[place % WINDOW];
+            let before = self.prev[(candidate - self.base) as usize % WINDOW];
             // older than the window: its place was used again
-            if before != NONE && before as usize >= place {
+            if before >= candidate {
                 break;
             }
             candidate = before;
         }
-        from.map(|from| (best, at - from))
+        from.map(|back| (best, back))
     }
 }
 
+/// What is kept from one input to the next.
+struct Kept {
+    chains: Chains,
+    block: Block,
+    fixed: (Codes<288>, Codes<32>),
+}
+
+thread_local! {
+    static KEPT: RefCell<Kept> = RefCell::new(Kept {
+        chains: Chains::new(),
+        block: Block::new(),
+        fixed: fixed(),
+    });
+}
+
+impl Effort {
+    /// For what is kept or given to others.
+    pub const SMALL: Effort = Effort {
+        chain: 48,
+        nice: 96,
+        lazy: 16,
+    };
+    /// For what is written by the million, and the game itself writes again as it is played.
+    pub const FAST: Effort = Effort {
+        chain: 4,
+        nice: 32,
+        lazy: 8,
+    };
+}
+
 /// How many bytes two pieces have the same from their start, eight at a time.
+#[inline(always)]
 fn same_bytes(a: &[u8], b: &[u8]) -> usize {
     let (a8, _) = a.as_chunks::<8>();
     let (b8, _) = b.as_chunks::<8>();
@@ -459,52 +565,67 @@ fn same_bytes(a: &[u8], b: &[u8]) -> usize {
 
 /// `data` as raw DEFLATE.
 pub fn deflate(data: &[u8]) -> Vec<u8> {
-    let mut w = BitWriter {
-        out: Vec::with_capacity(data.len() / 4 + 64),
-        ..Default::default()
-    };
-    let fixed = fixed();
-    let mut chains = Chains {
-        head: vec![NONE; 1 << HASH_BITS],
-        prev: vec![NONE; WINDOW],
-    };
-    let mut block = Block::new();
-    let mut at = 0;
-    while at < data.len() {
-        match chains.longest(data, at, 0) {
-            None => {
-                block.literal(data[at]);
-                chains.insert(data, at);
-                at += 1;
-            }
-            Some((mut length, mut distance)) => {
-                chains.insert(data, at);
-                // what starts one byte later may be longer
-                while length < LAZY && at + 1 < data.len() {
-                    let Some(next) = chains.longest(data, at + 1, length) else {
-                        break;
-                    };
+    let mut out = Vec::with_capacity(data.len() / 4 + 64);
+    deflate_into(data, Effort::SMALL, &mut out);
+    out
+}
+
+/// The same, after what `out` has.
+pub fn deflate_into(data: &[u8], effort: Effort, out: &mut Vec<u8>) {
+    KEPT.with_borrow_mut(|kept| {
+        let Kept {
+            chains,
+            block,
+            fixed,
+        } = kept;
+        let mut w = BitWriter {
+            out: std::mem::take(out),
+            ..Default::default()
+        };
+        chains.begin(data.len());
+        block.start = 0;
+        let mut at = 0;
+        while at < data.len() {
+            match chains.longest(data, at, 0, effort) {
+                None => {
                     block.literal(data[at]);
                     at += 1;
-                    chains.insert(data, at);
-                    (length, distance) = next;
                 }
-                block.found(length, distance);
-                for place in at + 1..at + length {
-                    chains.insert(data, place);
+                Some((mut length, mut distance)) => {
+                    // what starts one byte later may be longer
+                    let mut known = at;
+                    while length < effort.lazy && at + 1 < data.len() {
+                        known = at + 1;
+                        let Some(next) = chains.longest(data, at + 1, length, effort) else {
+                            break;
+                        };
+                        block.literal(data[at]);
+                        at += 1;
+                        (length, distance) = next;
+                    }
+                    block.found(length, distance);
+                    let end = at + length;
+                    let first = known + 1;
+                    if length > ENDS * 2 {
+                        (first..at + ENDS).for_each(|place| chains.insert(data, place));
+                        (end - ENDS..end).for_each(|place| chains.insert(data, place));
+                    } else {
+                        (first..end).for_each(|place| chains.insert(data, place));
+                    }
+                    at = end;
                 }
-                at += length;
+            }
+            if block.count >= BLOCK - MAX_MATCH && at < data.len() {
+                let from = block.start;
+                block.write(&mut w, &data[from..at], false, fixed);
             }
         }
-        if block.tokens.len() >= BLOCK - LAZY && at < data.len() {
-            let from = block.start;
-            block.write(&mut w, &data[from..at], false, &fixed);
-        }
-    }
-    let from = block.start;
-    block.write(&mut w, &data[from..], true, &fixed);
-    w.align();
-    w.out
+        let from = block.start;
+        block.write(&mut w, &data[from..], true, fixed);
+        w.align();
+        chains.base += data.len() as u32 + 1;
+        *out = w.out;
+    });
 }
 
 #[cfg(test)]

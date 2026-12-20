@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bedrock;
+pub mod biomes;
 pub mod java;
 pub mod leveldb;
 pub mod leveldb_write;

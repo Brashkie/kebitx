@@ -106,8 +106,9 @@ pub fn side_uv(cube: &Cube, side: Side) -> Option<([f64; 2], [f64; 2])> {
     }
     match cube.uv.as_ref()? {
         CubeUv::PerFace(faces) => {
-            let (_, [u, v], [w, h]) = faces.iter().find(|(name, _, _)| name == side.name())?;
-            let (a, b) = ([*u, *v], [u + w, v + h]);
+            let face = faces.iter().find(|f| f.name == side.name())?;
+            let ([u, v], [w, h]) = (face.at, face.size);
+            let (a, b) = ([u, v], [u + w, v + h]);
             // the two that lie flat are written from their other corner
             Some(match side {
                 Side::Up | Side::Down => (b, a),
@@ -135,6 +136,17 @@ pub fn side_uv(cube: &Cube, side: Side) -> Option<([f64; 2], [f64; 2])> {
             }
             Some(([u + u0, v + v0], [u + u1, v + v1]))
         }
+    }
+}
+
+/// By how many quarters of a turn, clockwise, a side shows its part of the canvas.
+pub fn side_turns(cube: &Cube, side: Side) -> u8 {
+    match &cube.uv {
+        Some(CubeUv::PerFace(faces)) => faces
+            .iter()
+            .find(|f| f.name == side.name())
+            .map_or(0, |f| f.turns % 4),
+        _ => 0,
     }
 }
 
@@ -290,9 +302,11 @@ pub fn posed(model: &ModelDef, pose: Option<&Pose>) -> Vec<Face> {
                 let Some(([u0, v0], [u1, v1])) = side_uv(cube, side) else {
                     continue;
                 };
+                let mut uv = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+                uv.rotate_right(usize::from(side_turns(cube, side)));
                 out.push(Face {
                     corners: corners(bounds(cube), side).map(|p| turned.apply(p)),
-                    uv: [[u0, v0], [u1, v0], [u1, v1], [u0, v1]],
+                    uv,
                     side,
                     cube: number,
                     picture: 0,

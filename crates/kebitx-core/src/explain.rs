@@ -9,6 +9,7 @@
 //! - **Low**: may well be intended; reported to explain a look, not to fix it.
 
 use crate::compat::CompatIssue;
+use crate::connect::{Loose, LooseEnd};
 use crate::graphics::GraphicsIssue;
 use crate::i18n::{tf, tr};
 use crate::optimize::OptIssue;
@@ -89,6 +90,20 @@ pub fn issue(i: &Issue) -> Explanation {
         Issue::Unreadable { why, .. } => {
             ex(Medium, tf("nothing inside was checked, and the game may reject it too; fix the syntax ({0})", &[why]))
         }
+    }
+}
+
+pub fn loose(i: &LooseEnd) -> Explanation {
+    use Confidence::*;
+    match i.kind {
+        Loose::EntityNotDrawn => ex(High, tr("the entity is invisible; add its client entity, with the same identifier, to the resource pack")),
+        Loose::HiddenEntity => ex(Low, tr("nobody sees it, which may be on purpose; if not, add its client entity to the resource pack")),
+        Loose::Icon => ex(High, tf("the item has no icon; add {0} to textures/item_texture.json of the resource pack, or correct the name", &[&i.wants])),
+        Loose::BlockTexture => ex(High, tf("the block shows the missing texture; add {0} to textures/terrain_texture.json of the resource pack, or correct the name", &[&i.wants])),
+        Loose::BlockModel => ex(High, tf("the block has no shape; add a model that defines {0} to the resource pack, or correct the name", &[&i.wants])),
+        Loose::BlockNotDrawn => ex(Medium, tr("the block shows the missing texture; give it minecraft:material_instances, or an entry in blocks.json of the resource pack")),
+        Loose::EntityNotThere => ex(Medium, tr("it draws an entity that the behavior pack does not define: it does nothing; define it, or remove the file")),
+        Loose::OldPartner => ex(High, tr("the game does not join them; update the other pack, or lower the version in dependencies")),
     }
 }
 

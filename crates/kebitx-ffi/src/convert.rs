@@ -203,6 +203,8 @@ struct Told<'a> {
     dropped: &'a BTreeMap<String, u64>,
     held: &'a HeldReport,
     beings: &'a BeingsReport,
+    /// Chunks with their own biomes, and how many had one that is not known.
+    biomes: (u64, u64),
 }
 
 impl<'a> Told<'a> {
@@ -216,6 +218,7 @@ impl<'a> Told<'a> {
                 dropped: &done.dropped,
                 held: &done.held,
                 beings: &done.beings,
+                biomes: (done.biomes, done.biomes_unknown.values().sum()),
             },
             Outcome::ToBedrock(done) => Told {
                 proven: done.proven,
@@ -225,6 +228,7 @@ impl<'a> Told<'a> {
                 dropped: &done.dropped,
                 held: &done.held,
                 beings: &done.beings,
+                biomes: (done.biomes, done.biomes_unknown.values().sum()),
             },
         }
     }
@@ -250,6 +254,10 @@ impl<'a> Told<'a> {
             tf(
                 "Chests, signs and the like: {0} converted, {1} lost",
                 &[&total(&self.held.written), &total(&self.held.lost)],
+            ),
+            tf(
+                "Biomes: {0} chunks converted, {1} with one that is not known",
+                &[&self.biomes.0, &self.biomes.1],
             ),
         ]
     }
@@ -469,7 +477,6 @@ pub fn convert_into(
     let details = [
         tf("New world: {0}", &[&to.display()]),
         tr("Everything written was read back and is as it was meant.").to_string(),
-        tr("Biomes are not converted.").to_string(),
         tr("If the game is open, close it and open it again to see the new world.").to_string(),
     ];
     let lines = Lines {

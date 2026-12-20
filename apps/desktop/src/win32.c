@@ -33,6 +33,7 @@
 
 #include "draw.h"
 #include "ui.h"
+#include "watch.h"
 #ifdef ENGINE_INSIDE
 #include "inside.h"
 #endif
@@ -702,7 +703,7 @@ static LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM w, LPARAM l
         break;
     case WM_SETCURSOR:
         if (LOWORD(l) != HTCLIENT) return DefWindowProcW(window, message, w, l);
-        SetCursor(LoadCursorW(NULL, ui_cursor() == CURSOR_TEXT ? IDC_IBEAM : ui_cursor() == CURSOR_HAND ? IDC_HAND : ui_busy() ? IDC_APPSTARTING : IDC_ARROW));
+        SetCursor(LoadCursorW(NULL, ui_cursor() == CURSOR_MOVE ? IDC_SIZEALL : ui_cursor() == CURSOR_TEXT ? IDC_IBEAM : ui_cursor() == CURSOR_HAND ? IDC_HAND : ui_busy() ? IDC_APPSTARTING : IDC_ARROW));
         return TRUE;
     case WM_MOUSEMOVE:
         if (!app.tracking) {
@@ -719,6 +720,15 @@ static LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM w, LPARAM l
         SetCapture(window);
         ui_mouse_down(x, y, (uint32_t)GetMessageTime());
         break;
+    case WM_MBUTTONDOWN: /* the wheel, pressed */
+    case WM_RBUTTONDOWN:
+        if (ui_grab(x, y)) {
+            SetCapture(window);
+            SetCursor(LoadCursorW(NULL, IDC_SIZEALL));
+        }
+        break;
+    case WM_MBUTTONUP:
+    case WM_RBUTTONUP:
     case WM_LBUTTONUP:
         ui_mouse_up(x, y);
         ReleaseCapture();
@@ -862,7 +872,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR line, int show_
     const char *settings = app.capture_to ? NULL : folder_in(L"APPDATA", "kebitx"), *home = folder_in(L"USERPROFILE", "");
     if (settings) bring_settings(settings);
     const System system = {.symbol = symbol, .start = start, .post = post, .list = list, .show = show, .copy = copy, .paste = paste, .home = home ? home : "C:\\", .settings = settings,
-                           .make_folder = make_folder, .dark = is_dark, .pick = pick, .whole = whole};
+                           .make_folder = make_folder, .dark = is_dark, .pick = pick, .whole = whole, .watch = watch_read};
     int engine = ui_start(&system, language(), (float)dpi / 96);
     if (engine != 0 && app.capture_to) return 2;
     ui_force(forced_language, forced_theme);

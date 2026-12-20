@@ -105,6 +105,16 @@ fn write_changes(plan: &Plan) -> Result<(), String> {
                 }
                 write_atomically(file, text.replace(old.as_str(), new).as_bytes())?;
             }
+            Change::Rewrite { file, old, new, .. } => {
+                let now = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+                if now != *old {
+                    return Err(format!(
+                        "{} changed since the plan; nothing kept",
+                        file.display()
+                    ));
+                }
+                write_atomically(file, new)?;
+            }
             Change::Delete { file, .. } => {
                 if file.exists() {
                     fs::remove_file(file).map_err(|e| format!("{}: {e}", file.display()))?;

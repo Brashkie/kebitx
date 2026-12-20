@@ -284,7 +284,6 @@ Blocos: {0} % comprovados, {1} % com menos provas, {2} % perdem um detalhe, {3} 
 Entidades: {0} convertidas, {1} perdidas
 Baús, placas e similares: {0} convertidos, {1} perdidos
 Tudo o que foi escrito foi relido e está como devia.
-Os biomas não são convertidos.
 Se o jogo estiver aberto, feche e abra de novo para ver o mundo novo.
 O que foi escrito não foi relido como devia, então não foi mantido.
 Crie um mundo novo no Bedrock, entre uma vez e saia. Depois tente de novo: a conversão precisa partir de um feito pelo jogo.
@@ -462,7 +461,6 @@ Parece errado
 1 coisa que parece errada
 {0} coisas que parecem erradas
 Mostra cada modelo em 3D e cada textura, pixel a pixel.
-Arraste para girar, roda para aproximar
 Não foi possível listar os modelos e texturas
 Mostrado com a única textura do mesmo nome
 Reproduzir
@@ -540,3 +538,62 @@ Inchaço
 Nado
 Escala horizontal
 Escala vertical
+Arraste: girar. Roda pressionada e arrastar: mover. Roda: zoom
+Arraste para mover, roda para aproximar
+Um dedo gira, dois movem e aproximam
+Antes
+Reparado
+Reparar isto
+Editar {0}. {1} ({2})
+{0}: das faces que disputam, a menor vai 0.01 para a frente
+{0}: suas faces terminam onde a imagem termina
+{0}: seus cubos do avesso, do lado certo
+{0}: diz o tamanho que sua imagem tem, {1} × {2}
+{0}: só os {1} quadros que sua imagem tem
+{0}: {1} × {2}, tudo o que o jogo mostra dele
+{0}: a mesma imagem, como o PNG que seu nome diz
+{0}: no lugar {1}, o material do jogo que combina com sua imagem
+Podem ser reparados aqui: {0}
+a entidade é invisível; adicione sua entidade de cliente, com o mesmo identificador, ao pacote de recursos
+o item não tem ícone; adicione {0} a textures/item_texture.json do pacote de recursos, ou corrija o nome
+o bloco mostra a textura ausente; adicione {0} a textures/terrain_texture.json do pacote de recursos, ou corrija o nome
+o bloco não tem forma; adicione ao pacote de recursos um modelo que defina {0}, ou corrija o nome
+o bloco mostra a textura ausente; dê a ele minecraft:material_instances, ou uma entrada em blocks.json do pacote de recursos
+desenha uma entidade que o pacote de comportamento não define: não faz nada; defina-a, ou remova o arquivo
+o jogo não os une; atualize o outro pacote, ou reduza a versão em dependencies
+{0}: nenhum pacote de recursos desenha esta entidade
+{0}: seu ícone {1} não está em nenhum pacote de recursos
+{0}: sua textura {1} não está em nenhum pacote de recursos
+{0}: seu modelo {1} não está em nenhum pacote de recursos
+{0}: nada diz como este bloco aparece
+{0}: é desenhada, mas nenhum pacote de comportamento a define
+{0}: pede uma versão mais nova de outro pacote ({1})
+Verificado junto com: {0}
+Conexões entre pacotes: {0}
+Sem conexão: {0}
+Pacotes necessários que não estão aqui: {0}
+Biomas: {0} chunks convertidos, {1} com um desconhecido
+ninguém a vê, o que pode ser de propósito; se não, adicione sua entidade de cliente ao pacote de recursos
+Desempenho
+Medindo...
+Há folga de sobra
+O processador está no limite
+A memória está quase cheia
+Feche o que não precisa: sem memória livre, tudo fica lento.
+O Minecraft não está aberto. Quando você abrir, o que ele usa aparece aqui sozinho.
+O Minecraft usa {0} do processador e {1} de memória.
+No celular, um app só pode ver o que ele mesmo usa.
+O que este computador, o Minecraft e o Kebitx estão usando agora.
+Processador
+Memória
+Máx. memória
+Gráficos
+Disco
+Aberto há
+Este computador
+{0} de {1}
+agora
+há {0} min
+há {0} h
+há {0} dias
+há {0} meses

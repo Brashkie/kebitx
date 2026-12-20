@@ -3,17 +3,21 @@
 //! Only a new database is written, into a folder that is empty: never one that exists. Its
 //! keys are written sorted into tables, each of blocks with an index, all on one level so that
 //! none of them overlaps another, and a manifest that lists them. The format is LevelDB's, with
-//! its CRC-32C checksums; the values are stored as they are, which every reader takes.
+//! its CRC-32C checksums, and its blocks are compressed as Bedrock's own are: raw DEFLATE.
 //! What is written is read back by [`crate::leveldb`] in the tests.
 
 use crate::leveldb::masked_crc;
+use kebitx_core::codec::{deflate_into, inflate::inflate, Effort};
 use kebitx_core::par::{par_map, threads};
+use std::borrow::Cow;
 use std::ops::Range;
 use std::path::Path;
 
-/// About LevelDB's own sizes: a block of a table, and a table.
-const BLOCK_SIZE: usize = 4096;
-const TABLE_SIZE: usize = 2 << 20;
+/// Before they are compressed: a block of a table, of the size Bedrock's are, and a table.
+const BLOCK_SIZE: usize = 160 << 10;
+const TABLE_SIZE: usize = 4 << 20;
+/// How a block says that it is raw DEFLATE, in Bedrock's LevelDB.
+const RAW_DEFLATE: u8 = 4;
 const TABLE_MAGIC: u64 = 0xdb47_7524_8b80_fb57;
 const FOOTER: usize = 48;
 const LOG_BLOCK: usize = 32768;
@@ -31,6 +35,48 @@ pub(crate) fn put_varint(out: &mut Vec<u8>, mut v: u64) {
         v >>= 7;
     }
     out.push(v as u8);
+}
+
+/// What goes under a key. A whole world waits in memory to be sorted: most of it waits packed.
+#[derive(Debug, Clone)]
+pub enum Value {
+    Whole(Vec<u8>),
+    /// As raw DEFLATE, and how long it is without it.
+    Packed(Box<[u8]>, usize),
+}
+
+impl Value {
+    pub fn pack(bytes: Vec<u8>) -> Self {
+        let mut packed = Vec::with_capacity(bytes.len() / 4 + 64);
+        deflate_into(&bytes, Effort::FAST, &mut packed);
+        if packed.len() < bytes.len() {
+            Value::Packed(packed.into_boxed_slice(), bytes.len())
+        } else {
+            Value::Whole(bytes)
+        }
+    }
+    fn len(&self) -> usize {
+        match self {
+            Value::Whole(bytes) => bytes.len(),
+            Value::Packed(_, size) => *size,
+        }
+    }
+    fn bytes(&self) -> std::io::Result<Cow<'_, [u8]>> {
+        Ok(match self {
+            Value::Whole(bytes) => Cow::Borrowed(bytes),
+            Value::Packed(packed, size) => Cow::Owned(
+                inflate(packed, *size)
+                    .map_err(|e| std::io::Error::other(format!("{e:?}")))?
+                    .0,
+            ),
+        })
+    }
+}
+
+impl From<Vec<u8>> for Value {
+    fn from(bytes: Vec<u8>) -> Self {
+        Value::Whole(bytes)
+    }
 }
 
 /// Records as a log file: in 32 KB blocks, each record whole or in pieces.
@@ -86,13 +132,22 @@ fn block_bytes(entries: &[(Vec<u8>, &[u8])]) -> Vec<u8> {
     block
 }
 
-/// A block, stored as it is, with its trailer: where it starts and how long it is.
+/// A block, compressed unless that makes it longer, with its trailer: where it starts and how long
+/// it is.
 fn add_block(file: &mut Vec<u8>, body: &[u8]) -> (u64, u64) {
-    let offset = file.len() as u64;
-    file.extend_from_slice(body);
-    file.push(0);
-    file.extend_from_slice(&masked_crc(&[body, &[0]]).to_le_bytes());
-    (offset, body.len() as u64)
+    let offset = file.len();
+    deflate_into(body, Effort::FAST, file);
+    let mut how = RAW_DEFLATE;
+    if file.len() - offset >= body.len() {
+        file.truncate(offset);
+        file.extend_from_slice(body);
+        how = 0;
+    }
+    let length = file.len() - offset;
+    let sum = masked_crc(&[&file[offset..], &[how]]);
+    file.push(how);
+    file.extend_from_slice(&sum.to_le_bytes());
+    (offset as u64, length as u64)
 }
 
 /// A key as a table keeps it: with its sequence number and that it is a value.
@@ -103,7 +158,7 @@ fn internal_key(key: &[u8], sequence: u64) -> Vec<u8> {
 }
 
 /// A whole table of sorted keys: its data blocks, an empty metaindex, its index and footer.
-fn table_file(entries: &[(&[u8], &[u8])], sequence: u64) -> Vec<u8> {
+fn table_file(entries: &[(&[u8], Cow<[u8]>)], sequence: u64) -> Vec<u8> {
     let mut file = Vec::new();
     let mut index: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     let mut block: Vec<(Vec<u8>, &[u8])> = Vec::new();
@@ -148,7 +203,7 @@ fn table_file(entries: &[(&[u8], &[u8])], sequence: u64) -> Vec<u8> {
 
 /// Writes a database of these keys into `dir`, which must not exist yet: sorted tables on one
 /// level, a manifest that lists them, and the file that names the manifest.
-pub fn write_db(dir: &Path, mut entries: Vec<(Vec<u8>, Vec<u8>)>) -> std::io::Result<()> {
+pub fn write_db(dir: &Path, mut entries: Vec<(Vec<u8>, Value)>) -> std::io::Result<()> {
     if dir.exists() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
@@ -181,10 +236,10 @@ pub fn write_db(dir: &Path, mut entries: Vec<(Vec<u8>, Vec<u8>)>) -> std::io::Re
     let tables: Vec<(u64, Range<usize>)> = (first..).zip(ranges).collect();
     for group in tables.chunks(threads() * 4) {
         let sizes = par_map(group, |(number, range)| {
-            let part: Vec<(&[u8], &[u8])> = entries[range.clone()]
+            let part: Vec<(&[u8], Cow<[u8]>)> = entries[range.clone()]
                 .iter()
-                .map(|(k, v)| (k.as_slice(), v.as_slice()))
-                .collect();
+                .map(|(k, v)| Ok((k.as_slice(), v.bytes()?)))
+                .collect::<std::io::Result<_>>()?;
             let bytes = table_file(&part, sequence);
             std::fs::write(dir.join(format!("{number:06}.ldb")), &bytes)?;
             Ok::<usize, std::io::Error>(bytes.len())
@@ -242,7 +297,7 @@ mod tests {
         // enough to fill many blocks and more than one table, keys sharing their starts
         let mut entries = Vec::new();
         let mut seed = 7u32;
-        for i in 0..6000u32 {
+        for i in 0..14000u32 {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let mut key = b"chunk".to_vec();
             key.extend_from_slice(&i.to_be_bytes());
@@ -253,7 +308,16 @@ mod tests {
         }
         entries.push((b"~local_player".to_vec(), b"me".to_vec()));
         entries.push((Vec::new(), b"an empty key".to_vec()));
-        write_db(&dir, entries.clone()).unwrap();
+        // some wait packed and some as they are: what is read is the same
+        let given = entries.iter().enumerate().map(|(i, (k, v))| {
+            let value = if i % 2 == 0 {
+                v.clone().into()
+            } else {
+                Value::pack(v.clone())
+            };
+            (k.clone(), value)
+        });
+        write_db(&dir, given.collect()).unwrap();
         let tables = std::fs::read_dir(&dir)
             .unwrap()
             .flatten()

@@ -257,6 +257,7 @@ static void worst_first(Row *rows, size_t count) {
 
 int report_parse(const char *json, Report *out) {
     memset(out, 0, sizeof(*out));
+    out->repairable = -1;
     if (!json) return -1;
     Reader r = {json};
     int have_kind = 0;
@@ -292,6 +293,9 @@ int report_parse(const char *json, Report *out) {
             have_kind |= slot == &out->kind;
         } else if (strcmp(key, "kept") == 0) {
             out->kept = strncmp(r.at, "true", 4) == 0;
+            rc = skip_value(&r, 0);
+        } else if (strcmp(key, "repairable") == 0) {
+            out->repairable = strncmp(r.at, "true", 4) == 0;
             rc = skip_value(&r, 0);
         } else if (strcmp(key, "cancelled") == 0) {
             out->cancelled = strncmp(r.at, "true", 4) == 0;

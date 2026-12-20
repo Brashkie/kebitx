@@ -1,5 +1,6 @@
 //! What a repair would change. Describing only: nothing here writes.
 
+use crate::looks::looks;
 use crate::score::layout;
 use kebitx_core::analyze::analyze_packs;
 use kebitx_core::filesystem::all_files;
@@ -15,6 +16,8 @@ pub enum Fix {
     Case,
     /// Delete texture and sound files the orphan pass proved unused.
     Unused,
+    /// What is seen wrong in models and images: see [`crate::looks`].
+    Looks,
 }
 
 impl Fix {
@@ -22,6 +25,7 @@ impl Fix {
         match s {
             "case" => Some(Fix::Case),
             "unused" => Some(Fix::Unused),
+            "looks" => Some(Fix::Looks),
             _ => None,
         }
     }
@@ -44,12 +48,21 @@ pub enum Change {
         bytes: u64,
         reason: String,
     },
+    /// The whole of a file, worked out from what it held when planned.
+    Rewrite {
+        file: PathBuf,
+        old: Vec<u8>,
+        new: Vec<u8>,
+        reason: String,
+    },
 }
 
 impl Change {
     pub fn file(&self) -> &Path {
         match self {
-            Change::Edit { file, .. } | Change::Delete { file, .. } => file,
+            Change::Edit { file, .. }
+            | Change::Delete { file, .. }
+            | Change::Rewrite { file, .. } => file,
         }
     }
 }
@@ -114,7 +127,17 @@ pub fn plan(root: &Path, catalog: &VanillaCatalog, fixes: &[Fix]) -> Plan {
             });
         }
     }
+    if fixes.contains(&Fix::Looks) {
+        add_looks(&mut changes, looks(root, catalog, None).changes());
+    }
     Plan { changes }
+}
+
+/// What is seen, after the rest: a file already in the plan is left for the next time, since what
+/// it will hold is not what was looked at.
+pub fn add_looks(changes: &mut Vec<Change>, seen: Vec<Change>) {
+    let planned: BTreeSet<PathBuf> = changes.iter().map(|c| c.file().to_path_buf()).collect();
+    changes.extend(seen.into_iter().filter(|c| !planned.contains(c.file())));
 }
 
 /// The reference rewritten with the file's real case, keeping the reference's

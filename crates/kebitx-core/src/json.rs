@@ -163,6 +163,96 @@ pub fn parse(input: &str) -> Result<Json, JsonError> {
     Ok(v)
 }
 
+/// A step into a JSON text: by the name of a member, or by the number of an element.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step {
+    Key(String),
+    At(usize),
+}
+
+impl From<&str> for Step {
+    fn from(key: &str) -> Step {
+        Step::Key(key.to_string())
+    }
+}
+
+impl From<usize> for Step {
+    fn from(i: usize) -> Step {
+        Step::At(i)
+    }
+}
+
+/// Where in the text the value at the end of `path` is written: to change it and leave every other
+/// byte of the file as its author wrote it. Of a key that is repeated, the last, which is the one
+/// that counts. `None` if it is not there.
+pub fn locate(input: &str, path: &[Step]) -> Option<std::ops::Range<usize>> {
+    let mut p = Parser {
+        src: input,
+        b: input.as_bytes(),
+        i: 0,
+        depth: 0,
+    };
+    for step in path {
+        p.ws();
+        match step {
+            Step::At(wanted) => {
+                if p.peek() != Some(b'[') {
+                    return None;
+                }
+                p.i += 1;
+                for i in 0.. {
+                    p.ws();
+                    if p.peek() == Some(b']') {
+                        return None;
+                    }
+                    if i == *wanted {
+                        break;
+                    }
+                    p.value().ok()?;
+                    p.ws();
+                    if p.peek() != Some(b',') {
+                        return None;
+                    }
+                    p.i += 1;
+                }
+            }
+            Step::Key(wanted) => {
+                if p.peek() != Some(b'{') {
+                    return None;
+                }
+                p.i += 1;
+                let mut found = None;
+                loop {
+                    p.ws();
+                    if p.peek() != Some(b'"') {
+                        break;
+                    }
+                    let key = p.string().ok()?;
+                    p.ws();
+                    if p.peek() != Some(b':') {
+                        return None;
+                    }
+                    p.i += 1;
+                    p.ws();
+                    if key == *wanted {
+                        found = Some(p.i);
+                    }
+                    p.value().ok()?;
+                    p.ws();
+                    if p.peek() == Some(b',') {
+                        p.i += 1;
+                    }
+                }
+                p.i = found?;
+            }
+        }
+    }
+    p.ws();
+    let from = p.i;
+    p.value().ok()?;
+    Some(from..p.i)
+}
+
 impl Json {
     pub fn as_object(&self) -> Option<&JsonMap> {
         if let Json::Obj(m) = self {

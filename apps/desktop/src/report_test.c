@@ -1,5 +1,9 @@
 /* The report reader, on what the engine writes and on what it must survive. */
+#include <time.h>
+
+#include "monitor.h"
 #include "report.h"
+#include "watch.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -201,7 +205,72 @@ static void bad_text_is_an_error_never_a_crash(void) {
     free(cut);
 }
 
+static const char *as_it_is(const char *text) { return text; }
+
+/* Of this computer, as it is: this program is the one that asks, and it is there. */
+static void the_computer_is_read(void) {
+    Watch w;
+    CHECK(watch_read(&w) == 1);
+    CHECK(w.cores > 0);
+    CHECK(w.memory > 0 && w.memory_used > 0 && w.memory_used <= w.memory);
+    const WatchOne *own = &w.each[WATCH_KEBITX];
+    CHECK(own->there && own->memory > 0 && own->memory < w.memory);
+    CHECK(own->threads > 0);
+    CHECK(own->open_for >= 0 && own->open_for < 3600);
+    CHECK(own->cpu < 0); /* since when? it is the first */
+    /* a while at work */
+    volatile unsigned n = 0;
+    for (clock_t from = clock(); clock() - from < CLOCKS_PER_SEC * 3 / 10;) n++;
+    CHECK(watch_read(&w) == 1);
+    CHECK(own->cpu > 0 && own->cpu <= 100);
+    CHECK(w.cpu <= 100);
+}
+
+static void hours_are_kept_and_said(void) {
+    MonitorLook look = {.scale = 1, .tr = as_it_is};
+    char head[64], body[128], lines[WATCH_KINDS + 1][256];
+    Watch w = {.cpu = 20, .cores = 4, .memory = 8ull << 30, .memory_used = 4ull << 30};
+    CHECK(monitor_say(&look, head, sizeof(head), body, sizeof(body)) == MONITOR_WAITING);
+    for (int i = 0; i < 4000; i++) monitor_add(&w, i);
+    CHECK(monitor_say(&look, head, sizeof(head), body, sizeof(body)) == MONITOR_EASY);
+    CHECK(strstr(body, "not open") != NULL);
+    CHECK(monitor_lines(&look, lines) == 1);
+    /* a moment at the top is not the limit; ten seconds are */
+    w.cpu = 100;
+    w.each[WATCH_JAVA] = (WatchOne){1, 75, -1, 3ull << 30, 0, 0, 3700, 80};
+    monitor_add(&w, 4000);
+    CHECK(monitor_say(&look, head, sizeof(head), body, sizeof(body)) == MONITOR_EASY);
+    CHECK(strstr(body, "75 %") != NULL && strstr(body, "3.0 GB") != NULL);
+    for (int i = 1; i < 10; i++) monitor_add(&w, 4000 + i);
+    CHECK(monitor_say(&look, head, sizeof(head), body, sizeof(body)) == MONITOR_HIGH);
+    w.memory_used = w.memory / 100 * 95;
+    monitor_add(&w, 4010);
+    CHECK(monitor_say(&look, head, sizeof(head), body, sizeof(body)) == MONITOR_FULL);
+    CHECK(monitor_lines(&look, lines) == 2);
+    CHECK(strcmp(lines[1], "Minecraft Java, Processor 75 %, Memory 3.0 GB, Most memory 3.0 GB, Disk 0 KB/s, Open for 1 h 01 min") == 0);
+    /* every span, with the pointer on it, in windows of any size: nothing outside is touched */
+    enum { W = 700, H = 500 };
+    static uint32_t pixels[W * H];
+    for (int span = 0; span < MONITOR_SPANS; span++) {
+        CHECK(monitor_span(span) == span);
+        for (int k = 0; k < 40; k++) {
+            Canvas c = {pixels, W, H, {0, 0, W, H}};
+            look.narrow = k & 1;
+            look.mouse_x = k * 17;
+            look.mouse_y = 80;
+            monitor_draw(&c, (Rect){0, 0, k * 18, k * 13}, &look);
+        }
+    }
+    /* nobody looked for a while: it starts again */
+    monitor_add(&w, 9000);
+    w.cpu = -1;
+    monitor_add(&w, 9020);
+    CHECK(monitor_say(&look, head, sizeof(head), body, sizeof(body)) == MONITOR_WAITING);
+}
+
 int main(void) {
+    the_computer_is_read();
+    hours_are_kept_and_said();
     reads_a_report();
     reads_unicode();
     an_empty_report_is_a_report();
