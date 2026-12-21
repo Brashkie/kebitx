@@ -334,7 +334,7 @@ jobs:
           path: ${{ runner.temp }}/shots
           if-no-files-found: ignore
 
-  # kebitx built with its optional native kernel (PNG unfiltering in Zig):
+  # kebitx built with its optional native kernel (checksums and the compressor in C, built by Zig):
   # every test again, which includes the comparison with the Rust path
   native:
     name: Native kernel (${{ matrix.os }})

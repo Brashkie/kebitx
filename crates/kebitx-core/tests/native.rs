@@ -5,12 +5,13 @@
 //! each with its size and the CRC-32 of its data. The decoder's fast loop must
 //! answer exactly what its careful path answers: the same bytes, the same
 //! input used and the same error, on valid streams, on every truncation, on
-//! corrupted bytes and on random data. Built with `--features native`,
-//! `png::unfilter` goes through Zig, and must give the bytes of the Rust path.
+//! corrupted bytes and on random data. PNG unfiltering by whole pixels must give
+//! the bytes of the one a byte at a time; with `--features native`, the checksums
+//! and the compressor in C must give those of the Rust.
 
 use kebitx_core::codec::inflate::{inflate_careful, zlib_decompress_careful};
-use kebitx_core::codec::png::{unfilter, unfilter_rust};
-use kebitx_core::codec::{crc32, inflate, zlib_decompress, NATIVE};
+use kebitx_core::codec::png::{unfilter, unfilter_plain};
+use kebitx_core::codec::{crc32, inflate, zlib_decompress};
 
 struct Stream {
     zlib: bool,
@@ -162,15 +163,15 @@ fn unfiltering_is_the_same_on_both_paths() {
                     *b = (next() % 5) as u8;
                 }
             }
-            let rust = unfilter_rust(&raw, stride, h, bpp).unwrap();
+            let plain = unfilter_plain(&raw, stride, h, bpp).unwrap();
             let used = unfilter(&raw, stride, h, bpp).unwrap();
-            assert_eq!(used, rust, "bpp {bpp}, width {w}, native {NATIVE}");
+            assert_eq!(used, plain, "bpp {bpp}, width {w}");
         }
     }
     // the same errors
     let bad = [5u8, 1, 2, 3, 4];
-    assert!(unfilter(&bad, 4, 1, 4).is_err() && unfilter_rust(&bad, 4, 1, 4).is_err());
-    assert!(unfilter(&bad, 3, 1, 3).is_err() && unfilter_rust(&bad, 3, 1, 3).is_err());
+    assert!(unfilter(&bad, 4, 1, 4).is_err() && unfilter_plain(&bad, 4, 1, 4).is_err());
+    assert!(unfilter(&bad, 3, 1, 3).is_err() && unfilter_plain(&bad, 3, 1, 3).is_err());
 }
 
 /// Both checksums, with the native kernel if it is built in, against plain Rust: every length
@@ -206,6 +207,61 @@ fn the_checksums_are_the_same_every_way() {
                 !crc32c_rust(!0, piece),
                 "crc, {n} from {from}"
             );
+        }
+    }
+}
+
+/// The compressor, with the native kernel if it is built in, against plain Rust: the very same bytes,
+/// which give back the input. Inputs of every kind one after another, as a thread compresses them,
+/// and written after what the output already has.
+#[test]
+fn the_compressor_writes_the_same_bytes_every_way() {
+    use kebitx_core::codec::{deflate_into, deflate_into_rust, Effort};
+    let mut x = 7u32;
+    let mut noise = |n: usize, values: u32| -> Vec<u8> {
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((x >> 16) % values) as u8
+            })
+            .collect()
+    };
+    let text: Vec<u8> = b"a chunk of a world, and the blocks in it; "
+        .iter()
+        .copied()
+        .cycle()
+        .take(90_000)
+        .collect();
+    let mut inputs: Vec<Vec<u8>> = vec![
+        vec![],
+        vec![42],
+        vec![0; 3],
+        vec![0; 100_000],
+        noise(70_000, 256),
+        noise(300_000, 4),
+        noise(5_000, 17),
+        text,
+    ];
+    // matches longer than the longest, and some broken up by noise
+    let mut long = vec![9u8; 600];
+    long.extend(noise(40, 256));
+    long.extend(vec![9u8; 2_000]);
+    inputs.push(long);
+    for s in streams().into_iter().filter(|s| !s.zlib) {
+        inputs.push(inflate(&s.packed, s.size).unwrap().0);
+    }
+    for effort in [Effort::FAST, Effort::SMALL] {
+        for (i, input) in inputs.iter().enumerate() {
+            let (mut one, mut other) = (b"before".to_vec(), b"before".to_vec());
+            deflate_into(input, effort, &mut one);
+            deflate_into_rust(input, effort, &mut other);
+            assert!(
+                one == other,
+                "input {i} of {} bytes, {effort:?}",
+                input.len()
+            );
+            let back = inflate(&one[6..], input.len()).unwrap().0;
+            assert!(back == *input, "input {i} back");
         }
     }
 }

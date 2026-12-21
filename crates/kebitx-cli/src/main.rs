@@ -41,7 +41,7 @@ fn main() {
     match args.get(1).map(String::as_str) {
         Some("--version" | "-V") => {
             let native = if kebitx_core::codec::NATIVE {
-                " (native kernel: Zig)"
+                " (native kernel: C, built by Zig)"
             } else {
                 ""
             };
@@ -538,7 +538,7 @@ fn run_migrate(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let root = input.root.as_path();
+    let root = &input;
     let catalog = VanillaCatalog::discover().unwrap_or_else(VanillaCatalog::empty);
     if catalog.is_empty() {
         eprintln!(

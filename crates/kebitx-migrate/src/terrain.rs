@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::ScopedJoinHandle;
 
 const SECTION_BLOCKS: usize = 4096;
 const SECTOR: usize = 4096;
@@ -924,7 +925,27 @@ pub struct Converted {
     pub bytes: u64,
 }
 
+/// What the thread that wrote a band came to. A panic in it is a bug: it goes on here.
+fn written_by(
+    band: ScopedJoinHandle<Result<Converted, ConvertError>>,
+) -> Result<Converted, ConvertError> {
+    band.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+}
+
 impl Converted {
+    /// With what [`Batch::write`] counted of a band.
+    fn add_written(&mut self, band: Converted) {
+        self.chunks += band.chunks;
+        self.biomes += band.biomes;
+        self.sections_seen += band.sections_seen;
+        self.verified += band.verified;
+        self.wrong += band.wrong;
+        self.biomes_wrong += band.biomes_wrong;
+        self.held_read_back += band.held_read_back;
+        self.bytes += band.bytes;
+        self.regions += band.regions;
+    }
+
     /// Whether what was written is what is read: every block, block entity and entity.
     pub fn reads_back(&self) -> bool {
         self.wrong == 0
@@ -1166,7 +1187,7 @@ struct Tally {
 }
 
 /// Every Java state of a conversion, each with its number: a world's list is short.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct JavaWords {
     entries: Vec<(Nbt, String)>,
     numbers: HashMap<String, u32>,
@@ -1733,211 +1754,229 @@ pub fn convert(
     let mut halves_late: BTreeMap<Place4, BlockState> = BTreeMap::new();
     let bands = usize::from(BANDS);
     let of = (bands + 1) * 2;
-    for band in 0..BANDS {
-        let done = usize::from(band) * 2;
-        let mut batch = Batch::default();
-        // what blocks hold is kept until every block of the band is known
-        let mut block_entities: Vec<(i32, Nbt)> = Vec::new();
-        // ---- every part, in Java's words
-        let Batch {
-            blocks, climates, ..
-        } = &mut batch;
-        let mut climate = |dim: i32, x: i32, z: i32, mut parts: Vec<Biomes<u32>>| {
-            if dimension_of(dim).is_none() {
-                return;
-            }
-            let here = climates
-                .entry(dim)
-                .or_insert_with(|| Climate::of(dim, &names));
-            let is_known = |number: &u32| tables.biomes.contains_key(number);
-            let mut odd: BTreeSet<u32> = BTreeSet::new();
-            for part in &mut parts {
-                if !part.palette.iter().all(is_known) {
-                    odd.extend(part.palette.iter().filter(|n| !is_known(n)));
-                    let other = nothing_says(dim).0;
-                    *part = part.map(|n| if is_known(n) { *n } else { other });
-                }
-            }
-            for number in odd {
-                *unknown.entry(number).or_default() += 1;
-            }
-            here.chunks.insert((x, z), parts);
-        };
-        let whole = scan_band(
-            &mut db,
-            band,
-            &mut |_, _| go(Stage::Reading, done, of),
-            &|dim, x, y, z, layer: &Layer| {
-                let part = dimension_of(dim)
-                    .map(|_| Cooked::from_layer(layer).map(|part| dictionary.decide(part)));
-                (dim, x, y, z, part)
-            },
-            &mut |(dim, x, y, z, part): (i32, i32, i8, i32, Option<Option<Decided>>)| {
-                let Some(part) = part else {
-                    out.other_dimensions += 1;
+    // a band is written, and read back, while the next one is read: neither leaves a core waiting.
+    // One at a time, so that no more than two are in memory
+    std::thread::scope(|s| {
+        let mut writing: Option<ScopedJoinHandle<Result<Converted, ConvertError>>> = None;
+        for band in 0..BANDS {
+            let done = usize::from(band) * 2;
+            let mut batch = Batch::default();
+            // what blocks hold is kept until every block of the band is known
+            let mut block_entities: Vec<(i32, Nbt)> = Vec::new();
+            // ---- every part, in Java's words
+            let Batch {
+                blocks, climates, ..
+            } = &mut batch;
+            let mut climate = |dim: i32, x: i32, z: i32, mut parts: Vec<Biomes<u32>>| {
+                if dimension_of(dim).is_none() {
                     return;
-                };
-                let Some(part) = part else {
-                    return;
-                };
-                for (index, wet, count) in part.counts {
-                    let index = index as usize;
-                    if tally.len() <= index {
-                        tally.resize(index + 1, [0; 2]);
-                    }
-                    tally[index][usize::from(wet)] += u64::from(count);
                 }
-                for (other, count) in part.lost {
-                    *out.inside_lost.entry(other).or_default() += count;
-                }
-                let Some(section) = part.section else {
-                    return;
-                };
-                out.sections += 1;
-                blocks
+                let here = climates
                     .entry(dim)
-                    .or_default()
-                    .entry((x >> 5, z >> 5))
-                    .or_default()
-                    .entry((x, z))
-                    .or_default()
-                    .push((y, section));
-            },
-            Some(&mut climate),
-            &mut |dim, be| block_entities.push((dim, be.clone())),
-            &mut |dim, entity| actors.push((dim, entity.clone())),
-        );
-        if !whole {
-            return Err(ConvertError::Cancelled);
-        }
-        let mut inner = dictionary
-            .inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let words = &mut inner.0;
+                    .or_insert_with(|| Climate::of(dim, &names));
+                let is_known = |number: &u32| tables.biomes.contains_key(number);
+                let mut odd: BTreeSet<u32> = BTreeSet::new();
+                for part in &mut parts {
+                    if !part.palette.iter().all(is_known) {
+                        odd.extend(part.palette.iter().filter(|n| !is_known(n)));
+                        let other = nothing_says(dim).0;
+                        *part = part.map(|n| if is_known(n) { *n } else { other });
+                    }
+                }
+                for number in odd {
+                    *unknown.entry(number).or_default() += 1;
+                }
+                here.chunks.insert((x, z), parts);
+            };
+            let whole = scan_band(
+                &mut db,
+                band,
+                &mut |_, _| go(Stage::Reading, done, of),
+                &|dim, x, y, z, layer: &Layer| {
+                    let part = dimension_of(dim)
+                        .map(|_| Cooked::from_layer(layer).map(|part| dictionary.decide(part)));
+                    (dim, x, y, z, part)
+                },
+                &mut |(dim, x, y, z, part): (i32, i32, i8, i32, Option<Option<Decided>>)| {
+                    let Some(part) = part else {
+                        out.other_dimensions += 1;
+                        return;
+                    };
+                    let Some(part) = part else {
+                        return;
+                    };
+                    for (index, wet, count) in part.counts {
+                        let index = index as usize;
+                        if tally.len() <= index {
+                            tally.resize(index + 1, [0; 2]);
+                        }
+                        tally[index][usize::from(wet)] += u64::from(count);
+                    }
+                    for (other, count) in part.lost {
+                        *out.inside_lost.entry(other).or_default() += count;
+                    }
+                    let Some(section) = part.section else {
+                        return;
+                    };
+                    out.sections += 1;
+                    blocks
+                        .entry(dim)
+                        .or_default()
+                        .entry((x >> 5, z >> 5))
+                        .or_default()
+                        .entry((x, z))
+                        .or_default()
+                        .push((y, section));
+                },
+                Some(&mut climate),
+                &mut |dim, be| block_entities.push((dim, be.clone())),
+                &mut |dim, entity| actors.push((dim, entity.clone())),
+            );
+            if !whole {
+                return Err(ConvertError::Cancelled);
+            }
+            let mut inner = dictionary
+                .inner
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let words = &mut inner.0;
 
-        // ---- what the blocks hold, on the Java block written in their place
-        let mut halves: BTreeMap<Place4, BlockState> = BTreeMap::new();
-        let mut beds: BTreeMap<Place4, BlockState> = BTreeMap::new();
-        if !options.block_entities {
-            out.held_skipped += block_entities.len() as u64;
-            block_entities.clear();
-        }
-        for (dim, be) in &block_entities {
-            let dim = *dim;
-            let at = |k: &str| {
-                be.get(k)
-                    .and_then(Nbt::as_i64)
-                    .and_then(|v| i32::try_from(v).ok())
-            };
-            let (Some(x), Some(y), Some(z)) = (at("x"), at("y"), at("z")) else {
-                continue;
-            };
-            let java_state = java_state_at(&batch.blocks, &words.entries, dim, x, y, z);
-            let java_block = java_state
-                .as_ref()
-                .map_or_else(|| "air".to_string(), |s| s.block.clone());
-            // the colour of a bed is in its block entity, and in Java in its name
-            if let Some(state) = java_state.as_ref().filter(|s| s.block.ends_with("_bed")) {
-                let number = be.get("color").and_then(Nbt::as_i64).unwrap_or(0);
-                let color = u32::try_from(number)
-                    .ok()
-                    .and_then(|n| states.meant.colors.get(&n));
-                let named = color.map(|c| format!("{c}_bed"));
-                if let Some(block) = named.filter(|b| states.java.contains_key(b)) {
-                    let props = state.props.clone();
-                    beds.insert((dim, x, y, z), BlockState { block, props });
-                    out.beds_coloured += 1;
+            // ---- what the blocks hold, on the Java block written in their place
+            let mut halves: BTreeMap<Place4, BlockState> = BTreeMap::new();
+            let mut beds: BTreeMap<Place4, BlockState> = BTreeMap::new();
+            if !options.block_entities {
+                out.held_skipped += block_entities.len() as u64;
+                block_entities.clear();
+            }
+            for (dim, be) in &block_entities {
+                let dim = *dim;
+                let at = |k: &str| {
+                    be.get(k)
+                        .and_then(Nbt::as_i64)
+                        .and_then(|v| i32::try_from(v).ok())
+                };
+                let (Some(x), Some(y), Some(z)) = (at("x"), at("y"), at("z")) else {
                     continue;
-                }
-            }
-            // a double chest: each half, as Java names it, from where its other half is
-            if let (Some(px), Some(pz), Some(state)) = (at("pairx"), at("pairz"), &java_state) {
-                let half = state.props.get("facing").and_then(|facing| {
-                    held.types
-                        .chest_half(facing, i64::from(px - x), i64::from(pz - z))
-                        .filter(|_| state.props.contains_key("type"))
-                });
-                match half {
-                    Some(half) => {
-                        let mut joined = state.clone();
-                        joined.props.insert("type".to_string(), half.to_string());
-                        halves.insert((dim, x, y, z), joined);
-                        out.held.chests_joined += 1;
+                };
+                let java_state = java_state_at(&batch.blocks, &words.entries, dim, x, y, z);
+                let java_block = java_state
+                    .as_ref()
+                    .map_or_else(|| "air".to_string(), |s| s.block.clone());
+                // the colour of a bed is in its block entity, and in Java in its name
+                if let Some(state) = java_state.as_ref().filter(|s| s.block.ends_with("_bed")) {
+                    let number = be.get("color").and_then(Nbt::as_i64).unwrap_or(0);
+                    let color = u32::try_from(number)
+                        .ok()
+                        .and_then(|n| states.meant.colors.get(&n));
+                    let named = color.map(|c| format!("{c}_bed"));
+                    if let Some(block) = named.filter(|b| states.java.contains_key(b)) {
+                        let props = state.props.clone();
+                        beds.insert((dim, x, y, z), BlockState { block, props });
+                        out.beds_coloured += 1;
+                        continue;
                     }
-                    None => out.held.chests_left_single += 1,
+                }
+                // a double chest: each half, as Java names it, from where its other half is
+                if let (Some(px), Some(pz), Some(state)) = (at("pairx"), at("pairz"), &java_state) {
+                    let half = state.props.get("facing").and_then(|facing| {
+                        held.types
+                            .chest_half(facing, i64::from(px - x), i64::from(pz - z))
+                            .filter(|_| state.props.contains_key("type"))
+                    });
+                    match half {
+                        Some(half) => {
+                            let mut joined = state.clone();
+                            joined.props.insert("type".to_string(), half.to_string());
+                            halves.insert((dim, x, y, z), joined);
+                            out.held.chests_joined += 1;
+                        }
+                        None => out.held.chests_left_single += 1,
+                    }
+                }
+                if let Some(java) = held.convert(be, &java_block, &mut out.held) {
+                    batch
+                        .held
+                        .entry(dim)
+                        .or_default()
+                        .entry((x >> 9, z >> 9))
+                        .or_default()
+                        .entry((x >> 4, z >> 4))
+                        .or_default()
+                        .push(java);
                 }
             }
-            if let Some(java) = held.convert(be, &java_block, &mut out.held) {
-                batch
-                    .held
-                    .entry(dim)
-                    .or_default()
-                    .entry((x >> 9, z >> 9))
-                    .or_default()
-                    .entry((x >> 4, z >> 4))
-                    .or_default()
-                    .push(java);
-            }
-        }
-        drop(block_entities);
-        // a chest at the edge of the band, with its other half in another
-        let far = |at: &Place4, state: &BlockState| {
-            partner_of(held, *at, state).is_some_and(|p| band_of(p.1 >> 4) != band)
-        };
-        let edge: Vec<Place4> = halves
-            .iter()
-            .filter(|(at, state)| far(at, state))
-            .map(|(at, _)| *at)
-            .collect();
-        for at in &edge {
-            halves_late.extend(halves.remove_entry(at));
-        }
-        let alone: Vec<Place4> = halves
-            .keys()
-            .filter(|at| !joined(held, &halves, at))
-            .copied()
-            .collect();
-        for at in alone {
-            halves.remove(&at);
-            out.held.chests_joined -= 1;
-            out.held.chests_left_single += 1;
-        }
-        // a door's lower half says where it looks and whether it is open, and its upper one the
-        // side of its hinges: in Java both halves say it all
-        let mut rewritten = halves;
-        let doors = door_halves(&batch.blocks, &words.entries);
-        for (at, lower) in doors.iter().filter(|(_, s)| is_lower(s)) {
-            let above = (at.0, at.1, at.2 + 1, at.3);
-            let upper = doors
-                .get(&above)
-                .filter(|u| u.block == lower.block && !is_lower(u));
-            let Some(upper) = upper else { continue };
-            let (mut low, mut high) = (lower.clone(), upper.clone());
-            let take = |from: &BlockState, to: &mut BlockState, prop: &str| {
-                if let Some(value) = from.props.get(prop) {
-                    to.props.insert(prop.to_string(), value.clone());
-                }
+            drop(block_entities);
+            // a chest at the edge of the band, with its other half in another
+            let far = |at: &Place4, state: &BlockState| {
+                partner_of(held, *at, state).is_some_and(|p| band_of(p.1 >> 4) != band)
             };
-            take(upper, &mut low, "hinge");
-            take(lower, &mut high, "facing");
-            take(lower, &mut high, "open");
-            out.doors_joined += 1;
-            rewritten.insert(*at, low);
-            rewritten.insert(above, high);
-        }
-        rewritten.extend(beds);
-        batch.rewrite(words, rewritten);
-        for (dim, x, _, z) in edge {
-            batch.take(dim, (x >> 9, z >> 9), &names, &mut late);
-        }
+            let edge: Vec<Place4> = halves
+                .iter()
+                .filter(|(at, state)| far(at, state))
+                .map(|(at, _)| *at)
+                .collect();
+            for at in &edge {
+                halves_late.extend(halves.remove_entry(at));
+            }
+            let alone: Vec<Place4> = halves
+                .keys()
+                .filter(|at| !joined(held, &halves, at))
+                .copied()
+                .collect();
+            for at in alone {
+                halves.remove(&at);
+                out.held.chests_joined -= 1;
+                out.held.chests_left_single += 1;
+            }
+            // a door's lower half says where it looks and whether it is open, and its upper one the
+            // side of its hinges: in Java both halves say it all
+            let mut rewritten = halves;
+            let doors = door_halves(&batch.blocks, &words.entries);
+            for (at, lower) in doors.iter().filter(|(_, s)| is_lower(s)) {
+                let above = (at.0, at.1, at.2 + 1, at.3);
+                let upper = doors
+                    .get(&above)
+                    .filter(|u| u.block == lower.block && !is_lower(u));
+                let Some(upper) = upper else { continue };
+                let (mut low, mut high) = (lower.clone(), upper.clone());
+                let take = |from: &BlockState, to: &mut BlockState, prop: &str| {
+                    if let Some(value) = from.props.get(prop) {
+                        to.props.insert(prop.to_string(), value.clone());
+                    }
+                };
+                take(upper, &mut low, "hinge");
+                take(lower, &mut high, "facing");
+                take(lower, &mut high, "open");
+                out.doors_joined += 1;
+                rewritten.insert(*at, low);
+                rewritten.insert(above, high);
+            }
+            rewritten.extend(beds);
+            batch.rewrite(words, rewritten);
+            for (dim, x, _, z) in edge {
+                batch.take(dim, (x >> 9, z >> 9), &names, &mut late);
+            }
 
-        // ---- the files, and what they say when they are read
-        if !go(Stage::Writing, done + 1, of) {
-            return Err(ConvertError::Cancelled);
+            // ---- the files, and what they say when they are read
+            if !go(Stage::Writing, done + 1, of) {
+                return Err(ConvertError::Cancelled);
+            }
+            if let Some(before) = writing.take() {
+                out.add_written(written_by(before)?);
+            }
+            // the states known by now: more may come, and these stay as they are
+            let (words, names) = (words.clone(), &names);
+            writing = Some(s.spawn(move || {
+                let mut out = Converted::default();
+                batch.write(to, info, &words, names, &mut out)?;
+                Ok(out)
+            }));
         }
-        batch.write(to, info, words, &names, &mut out)?;
-    }
+        if let Some(last) = writing {
+            out.add_written(written_by(last)?);
+        }
+        Ok(())
+    })?;
     drop(db);
     out.biomes_unknown = unknown;
     let (mut words, known) = dictionary

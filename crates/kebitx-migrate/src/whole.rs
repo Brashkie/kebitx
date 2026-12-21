@@ -154,13 +154,14 @@ struct Words {
     types: BlockEntityTypes,
 }
 
+/// What a thread came to. A panic in one is a bug: it goes on here, and nothing is quietly left out.
+fn of<T>(handle: std::thread::ScopedJoinHandle<T>) -> T {
+    handle
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e))
+}
+
 fn words(install: &Path, jar: &crate::java::JavaJar) -> Words {
-    // a panic in one is a bug: it goes on here, and nothing is quietly left out
-    fn of<T>(handle: std::thread::ScopedJoinHandle<T>) -> T {
-        handle
-            .join()
-            .unwrap_or_else(|e| std::panic::resume_unwind(e))
-    }
     // what needs the texts of the game waits for them; the rest does not
     let lang = std::sync::OnceLock::new();
     let lang = || {
@@ -255,16 +256,28 @@ fn to_bedrock(request: &Request, go: Go) -> Result<Outcome, ConvertError> {
         return Err(ConvertError::Cancelled);
     }
     let Games { install, jar } = games()?;
-    let said = words(&install, &jar);
-    let drops = to_bedrock::java_block_drops(&jar);
+    // what each game says, and the new world: none waits for another
+    let (said, drops, loot_refs, definitions, template) = std::thread::scope(|s| {
+        let drops = s.spawn(|| to_bedrock::java_block_drops(&jar));
+        let loot_refs = s.spawn(|| loot::LootRefs::build(&install, &jar));
+        let definitions = s.spawn(|| Definitions::from_install(&install));
+        let template = s.spawn(|| to_bedrock::read_template(template));
+        let said = words(&install, &jar);
+        (
+            said,
+            of(drops),
+            of(loot_refs),
+            of(definitions),
+            of(template),
+        )
+    });
+    let template = template.map_err(ConvertError::Read)?;
     let target = BedrockTarget {
         blocks: &said.table,
         states: &said.states,
         learned: &said.kept,
         drops: &drops,
     };
-    let loot_refs = loot::LootRefs::build(&install, &jar);
-    let definitions = Definitions::from_install(&install);
     let carrier = Carrier::new(
         &target,
         &said.items,
@@ -280,7 +293,7 @@ fn to_bedrock(request: &Request, go: Go) -> Result<Outcome, ConvertError> {
     let done = to_bedrock::convert(
         &request.source,
         &request.to,
-        template,
+        &template,
         &name,
         &carrier,
         &request.options,
@@ -339,7 +352,7 @@ fn pack_into(
     };
     next(Stage::Games)?;
     let input = crate::input::open(source).map_err(ConvertError::Read)?;
-    let root = input.root.as_path();
+    let root = &input;
     let catalog = kebitx_core::vanilla::VanillaCatalog::discover()
         .filter(|c| !c.is_empty())
         .ok_or(ConvertError::NoBedrockGame)?;

@@ -769,13 +769,9 @@ impl<'a> Carrier<'a> {
             put("Motion", float_list(&motion));
         }
         put("identifier", Nbt::String(format!("minecraft:{id}")));
-        put("UniqueID", Nbt::Long(unique_id(serial)));
-        let key: String = storage_key(serial).iter().map(|b| *b as char).collect();
-        let component = compound(vec![("StorageKey", Nbt::String(key))]);
-        put(
-            "internalComponents",
-            compound(vec![("EntityStorageKeyComponent", component)]),
-        );
+        for (field, value) in numbered(serial) {
+            put(field, value);
+        }
         // and what all of its kind are saved with; a falling block's `Variant` is the number of
         // the block those seen carried
         for (key, (tag, value)) in &kind.fields {
@@ -861,6 +857,28 @@ fn sign_side(side: Option<&Nbt>, report: &mut HeldReport, partial: &mut bool) ->
         ("HideGlowOutline", Nbt::Byte(0)),
         ("PersistFormatting", Nbt::Byte(1)),
     ])
+}
+
+/// What of an entity says which one it is.
+fn numbered(serial: u32) -> [(&'static str, Nbt); 2] {
+    let key: String = storage_key(serial).iter().map(|b| *b as char).collect();
+    let component = compound(vec![("StorageKey", Nbt::String(key))]);
+    [
+        ("UniqueID", Nbt::Long(unique_id(serial))),
+        (
+            "internalComponents",
+            compound(vec![("EntityStorageKeyComponent", component)]),
+        ),
+    ]
+}
+
+/// An entity [`Carrier::being`] made, as another one: made on any core, and numbered in order.
+pub fn renumber(being: &mut Nbt, serial: u32) {
+    if let Nbt::Compound(fields) = being {
+        for (field, value) in numbered(serial) {
+            fields.insert(field.to_string(), value);
+        }
+    }
 }
 
 #[cfg(test)]

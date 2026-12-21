@@ -30,7 +30,8 @@ use crate::blocks::BlockTable;
 use crate::meant::{by_order, by_words, Meant};
 use kebitx_core::codec::inflate::gunzip;
 use kebitx_core::json::{self, Json};
-use kebitx_core::nbt::{read_compound_big, read_compound_network, Nbt};
+use kebitx_core::nbt::{read_compound_network, Nbt};
+use kebitx_core::nbt_raw::{Raw, LIST};
 use kebitx_core::vanilla::files::{every_layer, PackKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -227,52 +228,81 @@ fn three_ints(nbt: Option<&Nbt>) -> Option<[i32; 3]> {
 /// they prove nothing, and `None` leaves them out.
 fn java_pieces(gz: &[u8]) -> Option<Vec<JavaPiece>> {
     let raw = gunzip(gz, MAX_STRUCTURE_BYTES).ok()?;
-    let (root, _) = read_compound_big(&raw).ok()?;
-    let Some(Nbt::List(blocks)) = root.get("blocks") else {
-        return None;
-    };
-    let size = three_ints(root.get("size"))?;
+    let root = structure(&raw)?;
+    let blocks = root.get("blocks").filter(|b| b.tag == LIST)?;
+    let size = three_ints(root.get("size").and_then(|s| s.value()).as_ref())?;
     // one palette, or several that differ in what they look like: a jigsaw stays one
-    let palette: &[Nbt] = match (root.get("palette"), root.get("palettes")) {
-        (Some(Nbt::List(p)), _) => p,
-        (_, Some(Nbt::List(all))) => match all.first() {
-            Some(Nbt::List(p)) => p,
-            _ => &[],
-        },
-        _ => &[],
-    };
-    let mut out = Vec::new();
-    for block in blocks {
-        let state = block
-            .get("state")
-            .and_then(Nbt::as_i64)
-            .and_then(|i| palette.get(usize::try_from(i).ok()?));
-        if state.and_then(palette_name) != Some("minecraft:jigsaw") {
-            continue;
+    let palette = match (root.get("palette"), root.get("palettes")) {
+        (Some(p), _) if p.tag == LIST => values(&p),
+        (_, Some(all)) if all.tag == LIST => {
+            let mut first = None;
+            all.items(|p| {
+                first.get_or_insert(p);
+            });
+            first
+                .filter(|p| p.tag == LIST)
+                .map(|p| values(&p))
+                .unwrap_or_default()
         }
-        let Some(tag) = block.get("nbt") else {
-            continue;
+        _ => Vec::new(),
+    };
+    let jigsaw: Vec<bool> = palette
+        .iter()
+        .map(|e| palette_name(e) == Some("minecraft:jigsaw"))
+        .collect();
+    let mut out = Vec::new();
+    // of the thousands of blocks, only the jigsaws are looked at more closely
+    let mut whole = true;
+    blocks.items(|block| {
+        let entry = block
+            .get("state")
+            .and_then(|s| s.number())
+            .and_then(|i| usize::try_from(i).ok())
+            .filter(|i| jigsaw.get(*i) == Some(&true));
+        let (Some(entry), true) = (entry, whole) else {
+            return;
+        };
+        let Some(tag) = block.get("nbt").and_then(|t| t.value()) else {
+            return;
         };
         // older jigsaws have other fields: what the game makes of them is `minecraft:empty`,
         // and of a final state not said, air
-        let field = |name: &str| text(tag, name).unwrap_or("minecraft:empty").to_string();
-        let final_state = text(tag, "final_state").unwrap_or("minecraft:air");
-        let orientation = state
-            .and_then(palette_props)
-            .and_then(|p| text(p, "orientation"))?;
+        let field = |name: &str| text(&tag, name).unwrap_or("minecraft:empty").to_string();
+        let final_state = text(&tag, "final_state").unwrap_or("minecraft:air");
+        let orientation = palette_props(&palette[entry]).and_then(|p| text(p, "orientation"));
+        let pos = three_ints(block.get("pos").and_then(|p| p.value()).as_ref());
+        let (Some(orientation), Some(pos)) = (orientation, pos) else {
+            whole = false;
+            return;
+        };
         out.push(JavaPiece {
             key: Key {
                 name: field("name"),
                 pool: field("pool"),
                 target: field("target"),
                 size,
-                pos: three_ints(block.get("pos"))?,
+                pos,
             },
             orientation: orientation.to_string(),
             final_state: BlockState::from_java_text(final_state),
         });
-    }
-    Some(out)
+    })?;
+    whole.then_some(out)
+}
+
+/// A structure file's root, looked at where it lies; `None` if it is damaged anywhere, as reading it
+/// whole would say. Only what is asked of it becomes a value: its palettes, and not its blocks.
+fn structure(raw: &[u8]) -> Option<Raw<'_>> {
+    let root = Raw::root(raw)?;
+    root.bytes()?;
+    Some(root)
+}
+
+/// A list's values.
+fn values(list: &Raw) -> Vec<Nbt> {
+    let mut out = Vec::new();
+    list.items(|item| out.extend(item.value()));
+    out
 }
 
 fn bedrock_state(nbt: &Nbt) -> Option<BlockState> {
@@ -524,23 +554,24 @@ fn add_condition(when: &Json, into: &mut BTreeMap<String, BTreeSet<String>>) {
 
 /// Every block in a structure's palettes, with the properties it was saved with.
 fn add_palettes(gz: &[u8], out: &mut JavaProps) {
-    let Some((root, _)) = gunzip(gz, MAX_STRUCTURE_BYTES)
-        .ok()
-        .and_then(|raw| read_compound_big(&raw).ok())
-    else {
+    let Ok(raw) = gunzip(gz, MAX_STRUCTURE_BYTES) else {
         return;
     };
-    let mut lists: Vec<&Vec<Nbt>> = Vec::new();
-    if let Some(Nbt::List(one)) = root.get("palette") {
-        lists.push(one);
+    let Some(root) = structure(&raw) else {
+        return;
+    };
+    let mut entries: Vec<Nbt> = Vec::new();
+    if let Some(one) = root.get("palette").filter(|p| p.tag == LIST) {
+        entries.extend(values(&one));
     }
-    if let Some(Nbt::List(many)) = root.get("palettes") {
-        lists.extend(many.iter().filter_map(|p| match p {
-            Nbt::List(l) => Some(l),
-            _ => None,
-        }));
+    if let Some(many) = root.get("palettes").filter(|p| p.tag == LIST) {
+        many.items(|p| {
+            if p.tag == LIST {
+                entries.extend(values(&p));
+            }
+        });
     }
-    for entry in lists.into_iter().flatten() {
+    for entry in &entries {
         let Some(name) = palette_name(entry) else {
             continue;
         };

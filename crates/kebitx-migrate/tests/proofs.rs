@@ -6,7 +6,7 @@ use kebitx_core::codec::zip::ZipArchive;
 use kebitx_core::vanilla::VanillaCatalog;
 use kebitx_migrate::content::{BedrockPixels, JavaPixels};
 use kebitx_migrate::lang::BedrockLang;
-use kebitx_migrate::{convert, inspect, JavaJar, References, Verdict};
+use kebitx_migrate::{convert, input, inspect, JavaJar, References, Verdict};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -179,7 +179,7 @@ fn pixels_and_strings_prove_what_names_cannot() {
         bedrock_lang: Some(&bl),
         ..References::catalog_only(&catalog)
     };
-    let r = inspect(&pack, refs);
+    let r = inspect(&input::open(&pack).unwrap(), refs);
     let reason = |f: &str| {
         r.entries
             .iter()
@@ -253,7 +253,7 @@ fn pixels_and_strings_prove_what_names_cannot() {
     assert_eq!(es.len(), 2);
 
     let out = root.join("out");
-    convert(&pack, &r, &out).unwrap();
+    convert(&input::open(&pack).unwrap(), &r, &out).unwrap();
     for generated in [
         "models/blocks/kebitx_dirt.geo.json",
         "kebitx_drafts/behavior_pack/blocks/dirt.json",

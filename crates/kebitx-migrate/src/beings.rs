@@ -217,8 +217,29 @@ pub struct BeingsReport {
 }
 
 impl BeingsReport {
+    /// With another's counts: of what was converted on another core.
+    pub fn add(&mut self, other: BeingsReport) {
+        let BeingsReport {
+            written,
+            likely,
+            partial,
+            lost,
+        } = other;
+        add_counts(&mut self.written, written);
+        add_counts(&mut self.partial, partial);
+        add_counts(&mut self.lost, lost);
+        self.likely += likely;
+    }
+
     pub fn lost_anything(&self) -> bool {
         self.likely > 0 || !self.partial.is_empty() || !self.lost.is_empty()
+    }
+}
+
+/// Each count of `more`, on what `counts` has of the same.
+pub(crate) fn add_counts(counts: &mut BTreeMap<String, u64>, more: BTreeMap<String, u64>) {
+    for (what, n) in more {
+        *counts.entry(what).or_default() += n;
     }
 }
 

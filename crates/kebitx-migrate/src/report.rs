@@ -1,16 +1,16 @@
 //! The compatibility report: a verdict for every file of a Java resource pack.
 
 use crate::content::{self, BedrockPixels, JavaPixels, Proof};
+use crate::input::Input;
 use crate::java::JavaJar;
 use crate::lang::{self, BedrockLang, LangResult};
 use crate::sounds::{self, SoundEvent};
 use crate::{flipbook, names};
 use kebitx_core::codec::png::Rgba;
-use kebitx_core::filesystem::{all_files, asset_stem};
+use kebitx_core::filesystem::asset_stem;
 use kebitx_core::json::Json;
 use kebitx_core::vanilla::VanillaCatalog;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
 
 /// Files the conversion generates rather than copies.
 pub const MANIFEST: &str = "manifest.json";
@@ -206,7 +206,7 @@ const TEXTURE_FOLDERS: [(&str, &str); 9] = [
 ];
 
 struct Ctx<'a> {
-    java_root: &'a Path,
+    java: &'a Input,
     refs: References<'a>,
     by_name: HashMap<(String, String), Vec<String>>,
     files: Vec<String>,
@@ -271,7 +271,7 @@ fn data_file(f: &str, parts: &[&str], ctx: &Ctx) -> (Entry, Option<Json>, Option
                 "function: checking its commands needs the Bedrock game's command list",
             ));
         };
-        let Ok(text) = kebitx_core::filesystem::read_text(&ctx.java_root.join(f)) else {
+        let Ok(text) = ctx.java.read_text(f) else {
             return plain(entry(
                 Verdict::Adapts,
                 None,
@@ -340,7 +340,7 @@ fn data_file(f: &str, parts: &[&str], ctx: &Ctx) -> (Entry, Option<Json>, Option
             "recipe: proving it needs both installed games' own recipes",
         ));
     };
-    let Some(java) = read_json(&ctx.java_root.join(f)) else {
+    let Some(java) = read_json(ctx.java, f) else {
         return plain(entry(
             Verdict::Adapts,
             None,
@@ -359,7 +359,7 @@ fn data_file(f: &str, parts: &[&str], ctx: &Ctx) -> (Entry, Option<Json>, Option
     // tags Bedrock does not have become their Java items (from the pack's
     // tags, else the Java game's), named as Bedrock names them
     let renamed = refs.to_bedrock_names(&recipe);
-    let items_of = |t: &str| crate::recipes::tag_items(t, ctx.java_root, ctx.refs.java_jar);
+    let items_of = |t: &str| crate::recipes::tag_items(t, ctx.java, ctx.refs.java_jar);
     let Some(expanded) = crate::recipes::expand_unknown_tags(&renamed, &refs.known, &items_of)
     else {
         return plain(entry(
@@ -435,9 +435,10 @@ pub const BEHAVIOR: &str = "behavior_pack";
 
 /// `pack.mcmeta`: is it there, its description and its resource format
 /// (`pack_format`, or the major of `min_format`).
-pub fn pack_meta(java_root: &Path) -> (bool, String, Option<u32>) {
-    let Some(meta) = std::fs::read_to_string(java_root.join("pack.mcmeta"))
-        .ok()
+pub fn pack_meta(java: &Input) -> (bool, String, Option<u32>) {
+    let Some(meta) = java
+        .read("pack.mcmeta")
+        .and_then(|b| String::from_utf8(b).ok())
         .and_then(|s| kebitx_core::json::parse(&s).ok())
     else {
         return (false, String::new(), None);
@@ -461,11 +462,13 @@ pub fn pack_meta(java_root: &Path) -> (bool, String, Option<u32>) {
     (true, description, format)
 }
 
-/// The report for the Java pack at `java_root`.
-pub fn inspect(java_root: &Path, refs: References) -> MigrationReport {
+/// The report for the Java pack `java`.
+pub fn inspect(java: &Input, refs: References) -> MigrationReport {
+    let java_root = java;
     let mut report = MigrationReport::default();
     (report.is_java_pack, report.description, report.pack_format) = pack_meta(java_root);
-    report.name = java_root
+    report.name = java
+        .path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "converted".into());
@@ -494,14 +497,7 @@ pub fn inspect(java_root: &Path, refs: References) -> MigrationReport {
             .or_default()
             .push(stem.clone());
     }
-    let mut files: Vec<String> = all_files(java_root)
-        .iter()
-        .filter_map(|f| {
-            f.strip_prefix(java_root)
-                .ok()
-                .map(|r| r.to_string_lossy().replace('\\', "/"))
-        })
-        .collect();
+    let mut files: Vec<String> = java.files();
     files.sort();
     // the mods' items and blocks first: what they convert to is what their
     // recipes and loot tables may name
@@ -534,7 +530,7 @@ pub fn inspect(java_root: &Path, refs: References) -> MigrationReport {
         })
         .collect();
     let ctx = Ctx {
-        java_root,
+        java,
         refs,
         by_name,
         files,
@@ -545,7 +541,7 @@ pub fn inspect(java_root: &Path, refs: References) -> MigrationReport {
     // converted event plays it
     let sounds_json = "assets/minecraft/sounds.json";
     let sounds = ctx.has(sounds_json).then(|| {
-        let pack = read_json(&java_root.join(sounds_json)).unwrap_or(Json::Null);
+        let pack = read_json(java, sounds_json).unwrap_or(Json::Null);
         sounds::convert(&pack, refs.java_sounds, refs.catalog, &|p| ctx.has(p))
     });
     let used_sounds = sounds.as_ref().map(|s| &s.used_files);
@@ -818,8 +814,8 @@ pub fn inspect(java_root: &Path, refs: References) -> MigrationReport {
     report
 }
 
-fn read_json(p: &Path) -> Option<Json> {
-    kebitx_core::filesystem::read_text(p)
+fn read_json(java: &Input, rel: &str) -> Option<Json> {
+    java.read_text(rel)
         .ok()
         .and_then(|s| kebitx_core::json::parse(&s).ok())
 }
@@ -847,7 +843,7 @@ fn language(
             "language file: proving its keys needs the installed Java game's en_us.json and Bedrock's en_US.lang",
         );
     };
-    let Some(pack) = read_json(&ctx.java_root.join(f)) else {
+    let Some(pack) = read_json(ctx.java, f) else {
         return entry(
             Verdict::Adapts,
             None,
@@ -1015,7 +1011,7 @@ fn classify(
                 "item definition: becomes a Bedrock item or attachable",
             ),
         ),
-"optifine" if lower.contains("/cem/") && lower.ends_with(".jem") => {            let Some(bg) = ctx.refs.bedrock_geometry else {                return plain(entry(Verdict::Adapts, None, false, "OptiFine entity model: matching its parts needs the Bedrock game's geometry"));            };            return match crate::cem::inspect(&ctx.java_root.join(f), bg) {                Some(r) if r.geometry.is_some() => (                    entry(Verdict::Adapts, None, false, "OptiFine entity model: parts proven to be Bedrock bones are listed in kebitx_drafts/cem/; positions and animations are not converted"),                    None,                    Some(Make::Cem(r)),                ),                Some(r) => (                    entry(Verdict::Adapts, None, false, "OptiFine entity model: no part paints what one Bedrock bone paints (no geometry of that texture size, or no part proven)"),                    None,                    Some(Make::Cem(r)),                ),                None => plain(entry(Verdict::Adapts, None, false, "OptiFine entity model that cannot be read")),            };        }        "optifine" if lower.ends_with(".jpm") => entry(Verdict::Adapts, None, false, "OptiFine model part (.jpm): read with the .jem that names it"),        "optifine" => entry(Verdict::Adapts, None, false, "OptiFine feature (connected textures, item rules, skies, ...): no Bedrock equivalent"),
+"optifine" if lower.contains("/cem/") && lower.ends_with(".jem") => {            let Some(bg) = ctx.refs.bedrock_geometry else {                return plain(entry(Verdict::Adapts, None, false, "OptiFine entity model: matching its parts needs the Bedrock game's geometry"));            };            return match crate::cem::inspect(ctx.java, f, bg) {                Some(r) if r.geometry.is_some() => (                    entry(Verdict::Adapts, None, false, "OptiFine entity model: parts proven to be Bedrock bones are listed in kebitx_drafts/cem/; positions and animations are not converted"),                    None,                    Some(Make::Cem(r)),                ),                Some(r) => (                    entry(Verdict::Adapts, None, false, "OptiFine entity model: no part paints what one Bedrock bone paints (no geometry of that texture size, or no part proven)"),                    None,                    Some(Make::Cem(r)),                ),                None => plain(entry(Verdict::Adapts, None, false, "OptiFine entity model that cannot be read")),            };        }        "optifine" if lower.ends_with(".jpm") => entry(Verdict::Adapts, None, false, "OptiFine model part (.jpm): read with the .jem that names it"),        "optifine" => entry(Verdict::Adapts, None, false, "OptiFine feature (connected textures, item rules, skies, ...): no Bedrock equivalent"),
         "lang" => entry(
             Verdict::Adapts,
             None,
@@ -1023,7 +1019,7 @@ fn classify(
             "language file in the old .lang format: no rule",
         ),
         "textures" if lower.ends_with(".png.mcmeta") => {
-            if is_animation(&ctx.java_root.join(f)) {
+            if is_animation(ctx.java, f) {
                 entry(
                     Verdict::Adapts,
                     None,
@@ -1084,15 +1080,14 @@ fn model_kind(f: &str) -> Option<ModelKind> {
 }
 
 fn convert_model(f: &str, kind: ModelKind, ctx: &Ctx) -> Result<Make, &'static str> {
-    let model =
-        crate::models::resolve(f, ctx.java_root, ctx.refs.java_jar).map_err(|_| match kind {
-            ModelKind::Block => {
-                "changed block model whose parents cannot all be read: needs a custom block"
-            }
-            ModelKind::Item => {
-                "changed item model whose parents cannot all be read: needs an attachable"
-            }
-        })?;
+    let model = crate::models::resolve(f, ctx.java, ctx.refs.java_jar).map_err(|_| match kind {
+        ModelKind::Block => {
+            "changed block model whose parents cannot all be read: needs a custom block"
+        }
+        ModelKind::Item => {
+            "changed item model whose parents cannot all be read: needs an attachable"
+        }
+    })?;
     if model.elements.is_none() {
         return Err(match kind {
             ModelKind::Item => {
@@ -1178,7 +1173,7 @@ fn in_java(f: &str, ctx: &Ctx) -> InJava {
     if !jar.zip.contains(f) {
         return InJava::New;
     }
-    let (Some(theirs), Ok(ours)) = (jar.read(f), std::fs::read(ctx.java_root.join(f))) else {
+    let (Some(theirs), Some(ours)) = (jar.read(f), ctx.java.read(f)) else {
         return InJava::Unknown;
     };
     if theirs == ours {
@@ -1224,7 +1219,7 @@ fn texture(f: &str, rest: &[&str], ctx: &Ctx) -> (Entry, Option<Json>, Option<Ma
         .find(|(j, _)| *j == folder)
         .map(|(_, b)| *b);
     let animated =
-        ctx.has(&format!("{f}.mcmeta")) && is_animation(&ctx.java_root.join(format!("{f}.mcmeta")));
+        ctx.has(&format!("{f}.mcmeta")) && is_animation(ctx.java, &format!("{f}.mcmeta"));
     let catalog = ctx.refs.catalog;
     let java_rel = asset_stem(&rest.join("/"));
 
@@ -1284,7 +1279,7 @@ fn texture(f: &str, rest: &[&str], ctx: &Ctx) -> (Entry, Option<Json>, Option<Ma
     if animated {
         // an animation: the frames' shape is checked by the flipbook, not the
         // whole strip's (a Java strip may hold another number of frames)
-        return match flipbook::flipbook(ctx.java_root, f, &stem, catalog) {
+        return match flipbook::flipbook(ctx.java, f, &stem, catalog) {
             Ok(fb) => (
                 entry(
                     Verdict::Converts,
@@ -1301,7 +1296,7 @@ fn texture(f: &str, rest: &[&str], ctx: &Ctx) -> (Entry, Option<Json>, Option<Ma
     // The same name is not the same picture if the canvas has another shape:
     // the faces are laid out differently, and copying it would scramble the
     // model. A uniform scale (an HD pack) keeps the shape and is fine.
-    let java_size = kebitx_core::image::dimensions(&ctx.java_root.join(f));
+    let java_size = ctx.java.dimensions(f);
     if let (Some((jw, jh)), Some((bw, bh))) = (java_size, catalog.texture_size(&stem)) {
         if jw as u64 * bh as u64 != bw as u64 * jh as u64 {
             // another layout: maybe Bedrock's picture is a region of Java's
@@ -1352,7 +1347,7 @@ fn region(f: &str, ctx: &Ctx, java: &Rgba, proof: Proof) -> (Entry, Option<Json>
         reason,
     };
     let adapts = |reason| (entry(Verdict::Adapts, None, reason), None, None);
-    let Some(pack) = content::decode_file(&ctx.java_root.join(f)) else {
+    let Some(pack) = content::decode_in(ctx.java, f) else {
         return adapts("texture whose pixels cannot be read");
     };
     let Some(k) = content::scale_of((pack.width, pack.height), (java.width, java.height)) else {
@@ -1414,8 +1409,8 @@ fn region(f: &str, ctx: &Ctx, java: &Rgba, proof: Proof) -> (Entry, Option<Json>
 
 /// Does this `.mcmeta` animate its texture? Unreadable counts as yes: an
 /// animation that cannot be checked must not be copied as a still picture.
-fn is_animation(mcmeta: &Path) -> bool {
-    match read_json(mcmeta) {
+fn is_animation(java: &Input, mcmeta: &str) -> bool {
+    match read_json(java, mcmeta) {
         Some(j) => j.get("animation").is_some(),
         None => true,
     }
@@ -1516,7 +1511,7 @@ fn loot_file(f: &str, parts: &[&str], ctx: &Ctx) -> (Entry, Option<Json>, Option
             "loot table: proving it needs both installed games' own tables",
         ));
     };
-    let Some(table) = read_json(&ctx.java_root.join(f)).and_then(|j| loot::parse_java(&j)) else {
+    let Some(table) = read_json(ctx.java, f).and_then(|j| loot::parse_java(&j)) else {
         return plain(entry(
             Verdict::Adapts,
             None,

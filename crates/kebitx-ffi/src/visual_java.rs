@@ -115,7 +115,7 @@ pub(crate) fn gallery(root: &Path, go: Progress) -> Option<String> {
     if !go(tr("Looking for models and textures"), 1, 2) {
         return Some(cancelled(root));
     }
-    notes.sort_by_key(|n| n.to_lowercase());
+    notes.sort_by_cached_key(|n| n.to_lowercase());
     let pictures: Vec<&String> = files.iter().filter(|f| is_texture(f)).collect();
     let pictures: Vec<String> = par_map(&pictures, |f| {
         let (ns, rest) = asset(f)?;

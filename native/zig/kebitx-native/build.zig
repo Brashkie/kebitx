@@ -1,8 +1,8 @@
 //! kebitx-native: the native parts of kebitx, built with Zig.
 //!
 //!   zig build                               # libkebitx_native (static)
-//!   zig build test                          # unit tests (each kernel against its plain version)
-//!   zig build bench-unfilter --release=fast -- <unfilter_corpus.bin>
+//!   zig build test                          # unit tests
+//!   zig build gen-streams -- <streams.bin>  # the DEFLATE fixture of the differential tests
 //!
 //! Cargo builds the library through `crates/kebitx-native/build.rs` when
 //! kebitx is built with `--features native`, for the target Cargo builds for.
@@ -23,9 +23,9 @@ pub fn build(b: *std.Build) void {
     lib.bundle_compiler_rt = true;
     // Rust links static-pie on musl, so every object must be position independent
     lib.root_module.pic = true;
-    // the checksums, in C: Zig is their compiler too
-    lib.addCSourceFile(.{
-        .file = b.path("../../c/sums.c"),
+    // the checksums and the compressor, in C: Zig is their compiler too
+    lib.addCSourceFiles(.{
+        .files = &.{ "../../c/sums.c", "../../c/deflate.c" },
         .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-sanitize=all" },
     });
     b.installArtifact(lib);
@@ -36,16 +36,6 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     b.step("test", "Run the unit tests").dependOn(&b.addRunArtifact(tests).step);
-
-    const bench = b.addExecutable(.{
-        .name = "bench-unfilter",
-        .root_source_file = b.path("src/bench_unfilter.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    const run = b.addRunArtifact(bench);
-    if (b.args) |args| run.addArgs(args);
-    b.step("bench-unfilter", "Unfilter a corpus and time it").dependOn(&run.step);
 
     const gen = b.addExecutable(.{
         .name = "gen-streams",

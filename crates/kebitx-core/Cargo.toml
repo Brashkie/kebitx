@@ -5,7 +5,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# With `native`, PNG unfiltering goes through kebitx-native (Zig); without it,
+# With `native`, the checksums and the compressor go through kebitx-native (C, built by Zig); without it,
 # the library is pure Rust. There is no third-party code either way.
 [features]
 native = ["dep:kebitx-native", "kebitx-native/native"]

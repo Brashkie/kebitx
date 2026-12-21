@@ -10,7 +10,7 @@ name = "kebitx"
 path = "src/main.rs"
 
 [features]
-# PNG unfiltering in Zig, built by Zig 0.14 for the target. Off by default.
+# The checksums and the compressor in C, built by Zig 0.14 for the target. Off by default.
 native = ["kebitx-core/native"]
 
 [dependencies]

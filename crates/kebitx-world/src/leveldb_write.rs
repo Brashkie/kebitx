@@ -7,7 +7,7 @@
 //! What is written is read back by [`crate::leveldb`] in the tests.
 
 use crate::leveldb::masked_crc;
-use kebitx_core::codec::{deflate_into, inflate::inflate, Effort};
+use kebitx_core::codec::{deflate_into, swift, Effort};
 use kebitx_core::par::{par_map, threads};
 use std::borrow::Cow;
 use std::ops::Range;
@@ -41,14 +41,13 @@ pub(crate) fn put_varint(out: &mut Vec<u8>, mut v: u64) {
 #[derive(Debug, Clone)]
 pub enum Value {
     Whole(Vec<u8>),
-    /// As raw DEFLATE, and how long it is without it.
+    /// As [`swift`] packs it, and how long it is without it.
     Packed(Box<[u8]>, usize),
 }
 
 impl Value {
     pub fn pack(bytes: Vec<u8>) -> Self {
-        let mut packed = Vec::with_capacity(bytes.len() / 4 + 64);
-        deflate_into(&bytes, Effort::FAST, &mut packed);
+        let packed = swift::pack(&bytes);
         if packed.len() < bytes.len() {
             Value::Packed(packed.into_boxed_slice(), bytes.len())
         } else {
@@ -65,9 +64,8 @@ impl Value {
         Ok(match self {
             Value::Whole(bytes) => Cow::Borrowed(bytes),
             Value::Packed(packed, size) => Cow::Owned(
-                inflate(packed, *size)
-                    .map_err(|e| std::io::Error::other(format!("{e:?}")))?
-                    .0,
+                swift::unpack(packed, *size)
+                    .ok_or_else(|| std::io::Error::other("what waited came back damaged"))?,
             ),
         })
     }
@@ -211,6 +209,13 @@ pub fn write_db(dir: &Path, mut entries: Vec<(Vec<u8>, Value)>) -> std::io::Resu
         ));
     }
     std::fs::create_dir_all(dir)?;
+    // some on each core, and then all: of parts in order already, the sort only puts them together
+    let some = entries.len().div_ceil(threads()).max(1);
+    std::thread::scope(|s| {
+        for part in entries.chunks_mut(some) {
+            s.spawn(|| part.sort_by(|a, b| a.0.cmp(&b.0)));
+        }
+    });
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     entries.dedup_by(|a, b| a.0 == b.0);
     let sequence = 1;
@@ -234,29 +239,29 @@ pub fn write_db(dir: &Path, mut entries: Vec<(Vec<u8>, Value)>) -> std::io::Resu
     // file numbers: the manifest is 1, the tables from 3, and the log the game opens after
     let first = 3u64;
     let tables: Vec<(u64, Range<usize>)> = (first..).zip(ranges).collect();
-    for group in tables.chunks(threads() * 4) {
-        let sizes = par_map(group, |(number, range)| {
-            let part: Vec<(&[u8], Cow<[u8]>)> = entries[range.clone()]
-                .iter()
-                .map(|(k, v)| Ok((k.as_slice(), v.bytes()?)))
-                .collect::<std::io::Result<_>>()?;
-            let bytes = table_file(&part, sequence);
-            std::fs::write(dir.join(format!("{number:06}.ldb")), &bytes)?;
-            Ok::<usize, std::io::Error>(bytes.len())
-        });
-        for ((number, range), size) in group.iter().zip(sizes) {
-            let smallest = internal_key(&entries[range.start].0, sequence);
-            let largest = internal_key(&entries[range.end - 1].0, sequence);
-            put_varint(&mut edit, 7);
-            put_varint(&mut edit, LEVEL);
-            put_varint(&mut edit, *number);
-            put_varint(&mut edit, size? as u64);
-            put_varint(&mut edit, smallest.len() as u64);
-            edit.extend_from_slice(&smallest);
-            put_varint(&mut edit, largest.len() as u64);
-            edit.extend_from_slice(&largest);
-        }
+    let sizes = par_map(&tables, |(number, range)| {
+        let part: Vec<(&[u8], Cow<[u8]>)> = entries[range.clone()]
+            .iter()
+            .map(|(k, v)| Ok((k.as_slice(), v.bytes()?)))
+            .collect::<std::io::Result<_>>()?;
+        let bytes = table_file(&part, sequence);
+        std::fs::write(dir.join(format!("{number:06}.ldb")), &bytes)?;
+        Ok::<usize, std::io::Error>(bytes.len())
+    });
+    for ((number, range), size) in tables.iter().zip(sizes) {
+        let smallest = internal_key(&entries[range.start].0, sequence);
+        let largest = internal_key(&entries[range.end - 1].0, sequence);
+        put_varint(&mut edit, 7);
+        put_varint(&mut edit, LEVEL);
+        put_varint(&mut edit, *number);
+        put_varint(&mut edit, size? as u64);
+        put_varint(&mut edit, smallest.len() as u64);
+        edit.extend_from_slice(&smallest);
+        put_varint(&mut edit, largest.len() as u64);
+        edit.extend_from_slice(&largest);
     }
+    // hundreds of thousands of small things to give back: nobody has to wait for it
+    std::thread::spawn(move || drop(entries));
     let number = first + tables.len() as u64;
     let log_number = number;
     // an empty log, as a closed database has

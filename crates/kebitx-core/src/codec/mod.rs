@@ -7,16 +7,17 @@
 
 mod deflate;
 pub mod inflate;
-pub use deflate::{deflate, deflate_into, Effort};
+pub use deflate::{deflate, deflate_into, deflate_into_rust, Effort};
 pub mod jpeg;
 pub mod png;
+pub mod swift;
 pub mod tga;
 pub mod zip;
 
 pub use inflate::{inflate, zlib_decompress, InflateError};
 
-/// Whether DEFLATE, zlib and PNG unfiltering go through `kebitx-native`
-/// (Zig): the `native` feature.
+/// Whether the checksums and the compressor go through `kebitx-native` (C, built by Zig): the
+/// `native` feature.
 pub const NATIVE: bool = cfg!(feature = "native");
 
 /// CRC-32 (IEEE), as PNG and ZIP use it.

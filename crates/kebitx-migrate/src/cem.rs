@@ -12,6 +12,7 @@
 //! and `invertAxis` have no pair in the games to check a transform against)
 //! and animations (OptiFine expressions, not Molang). Both are reported.
 
+use crate::input::Input;
 use kebitx_core::json::Json;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -163,11 +164,17 @@ pub struct CemReport {
 
 /// The boxes of a part (its own, else its submodels'), sorted, following a
 /// `model` reference to a `.jpm` next to the `.jem`.
-fn part_boxes(part: &Json, dir: &Path) -> Vec<BoxUv> {
+fn part_boxes(part: &Json, java: &Input, dir: &str) -> Vec<BoxUv> {
     let loaded;
     let part = match part.get("model").and_then(Json::as_str) {
         Some(file) if !file.contains("..") => {
-            match kebitx_core::filesystem::read_text(&dir.join(file))
+            let beside = if dir.is_empty() {
+                file.to_string()
+            } else {
+                format!("{dir}/{file}")
+            };
+            match java
+                .read_text(&beside)
                 .ok()
                 .and_then(|s| kebitx_core::json::parse(&s).ok())
             {
@@ -226,10 +233,13 @@ fn part_boxes(part: &Json, dir: &Path) -> Vec<BoxUv> {
 }
 
 /// Match a `.jem`'s parts to the bones of the entity's Bedrock geometry.
-pub fn inspect(jem_path: &Path, bg: &BedrockGeometry) -> Option<CemReport> {
-    let jem = kebitx_core::json::parse(&kebitx_core::filesystem::read_text(jem_path).ok()?).ok()?;
-    let entity = jem_path.file_stem()?.to_string_lossy().to_string();
-    let dir = jem_path.parent()?;
+pub fn inspect(java: &Input, jem_path: &str, bg: &BedrockGeometry) -> Option<CemReport> {
+    let jem = kebitx_core::json::parse(&java.read_text(jem_path).ok()?).ok()?;
+    let (dir, name) = jem_path.rsplit_once('/').unwrap_or(("", jem_path));
+    let entity = name
+        .rsplit_once('.')
+        .map_or(name, |(stem, _)| stem)
+        .to_string();
     let size = jem.get("textureSize").and_then(Json::as_array);
     let texture = (
         int(size.and_then(|s| s.first())).unwrap_or(64),
@@ -245,7 +255,7 @@ pub fn inspect(jem_path: &Path, bg: &BedrockGeometry) -> Option<CemReport> {
         .filter_map(|m| {
             Some((
                 m.get("part").and_then(Json::as_str)?.to_string(),
-                part_boxes(m, dir),
+                part_boxes(m, java, dir),
             ))
         })
         .collect();
@@ -338,7 +348,8 @@ mod tests {
                 {"part":"body","boxes":[{"coordinates":[0,0,0,12,18,10],"textureOffset":[18,4]}]}]}"#,
         )
         .unwrap();
-        let r = inspect(&jem, &bg).unwrap();
+        let input = crate::input::open(&dir).unwrap();
+        let r = inspect(&input, "cow.jem", &bg).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(r.geometry.as_deref(), Some("geometry.cow.v2"));
         assert_eq!(r.parts["head"].as_deref(), Some("head"));

@@ -114,8 +114,8 @@ kebitx --version
 ```
 
 With [Zig 0.14](https://ziglang.org/download/) on the `PATH`, `--features native` builds in an
-optional PNG kernel, with the same results. The prebuilt binaries do not use it: see
-*Native kernel* under *Performance*.
+optional kernel in C (the checksums and the compressor), with the same results. The prebuilt
+binaries do not use it: see *Native kernel* under *Performance*.
 
 ## Quick start
 
@@ -773,7 +773,7 @@ as the specification allows; 41 of Bedrock's own textures needed one or the othe
 the game's PNGs, those 41 included, it gives the same RGBA pixels as javax.imageio, the JDK's
 own decoder.
 
-`cargo test --workspace` shows 405 green (in the pure and the native build) (plus the Zig consumer's own `zig build test`), among them the core's fixture tests, the repair tests, the migration tests and the builder's
+`cargo test --workspace` shows 410 green (in the pure and the native build) (plus the Zig consumer's own `zig build test`), among them the core's fixture tests, the repair tests, the migration tests and the builder's
 end-to-end tests (a real filter program, every export target, the safety rule). Fixture tests use an **empty** vanilla
 catalog, or a fake install built from `fixtures/fake_install`, so their verdict does not
 depend on which Minecraft is installed on the machine. That is also why `horse_pack_broken` is
@@ -1230,11 +1230,11 @@ That is not worth third-party C on 7 targets, so it was removed.
 
 The reference world: 172 MB, 33 261 chunks, 1 227 million blocks. On 6 cores (12 threads):
 
-| Command | 2.9.0 | 2.10.0 | 2.12.0 |
-|---|---|---|---|
-| `kebitx world` | 8.1 s | 1.6 s | 1.6 s, 200 MB |
-| `kebitx convert`, Bedrock to Java, read back whole | 69.4 s | 11 s | **5.8 s**, 420 MB |
-| `kebitx convert`, Java to Bedrock, read back whole | 61.6 s | 17.6 s | **15.6 s**, 680 MB |
+| Command | 2.9.0 | 2.10.0 | 2.12.0 | 2.13.0 |
+|---|---|---|---|---|
+| `kebitx world` | 8.1 s | 1.6 s | 1.6 s, 200 MB | **0.9 s**, 215 MB |
+| `kebitx convert`, Bedrock to Java, read back whole | 69.4 s | 11 s | 5.8 s, 420 MB | **4.1 s**, 575 MB |
+| `kebitx convert`, Java to Bedrock, read back whole | 61.6 s | 17.6 s | 15.6 s, 680 MB | **5.9 s**, 890 MB |
 
 Conversions do more in each version: 2.12.0 has biomes, and what millions of numbers mean, that the others left out. With
 all that, and before what follows, it took 21 s and 1 273 MB to Java, and 23 s and 1 757 MB to Bedrock.
@@ -1262,6 +1262,16 @@ And in 2.12.0:
 - **The compressor** looks first at the end of a match, where a longer one would show, and keeps its tables from one
   chunk to the next: 165 MB/s a core, from some 55.
 
+And in 2.13.0, with the same bytes written:
+
+- **What waits, waits in a packing of its own,** four times as fast as DEFLATE, that never leaves memory.
+- **A band is written while the next is read,** and nothing that can be on every core is on one.
+- **Less is asked of memory:** blocks of the database are read into the memory of those before them, each state is written once, and
+  what is read of the games' structures is not made into trees.
+
+On Windows the CLI and the app ask for the system's newer heap (one line of their manifests): a tenth less time in a
+conversion, for 115 MB more at most, given back in seconds when it ends.
+
 The chunks written by 2.9.0 and by 2.10.0, uncompressed with another program, are the same bytes: all 36 121
 of them.
 
@@ -1274,6 +1284,9 @@ The same work in each language, on the same 17 MB of a real world, one core. MB/
 | unpacking blocks, 4 bits | 2 134 | **6 798** | 2 249 | 2 554 | |
 | CRC-32C | 496 | 2 051 | **9 391** | | 9 389 |
 | Adler-32 | 2 715 | 2 785 | **14 982** | 7 328 | |
+| compressor, to Bedrock (small inputs) | 93 | 113 | **118** | **118** | |
+| compressor, to Java (chunks) | 163 | 176 | **190** | **192** | |
+| PNG unfiltering (6 245 textures, 203 MB) | 791 | **1 777** | | 1 757 | |
 
 - **Rust** won the unpacking, with a loop for each width, and that is what runs.
 - **C** won both checksums, with the processor's instructions (`native/c/sums.c`). It is in the optional native
@@ -1283,26 +1296,39 @@ The same work in each language, on the same 17 MB of a real world, one core. MB/
 - **The compressor's search, again in C,** with SSE2 and with AVX2: the vectors gained nothing (254 MB/s for that part, and
   265 without them: matches are short). What C had over Rust was bounds checks, and tables of a fixed size took most of them
   away: 145 to 165 MB/s in all, with no `unsafe`. C was not kept.
+- **The whole compressor, in C and in Zig,** the same steps as the Rust, on 67 MB of what two conversions of the world
+  compress: the same bytes from all three, every time. C and Zig tied, a tenth ahead of Rust, which checks the bounds of
+  each place it reads. The Rust it was measured against was made faster first (its codes with no memory of their own).
+  C is in the optional native kernel (`native/c/deflate.c`), with no C library and no memory of its own; on whole
+  conversions it gains next to nothing, so the prebuilt binaries stay pure Rust.
+- **The decoder** was measured in Zig before (4 % more): not again.
+- **PNG unfiltering** was Zig's, with its vectors, since 2.3.0. Rust caught up and passed it with a loop for each width of a
+  pixel, whose bytes the compiler works on together: Zig's kernel was removed. Assembly has nothing to add where both are
+  vectors already.
+- **With every core at work the compressor in C gains nothing:** 52.2 s of processor in a whole conversion, and 52.5 without it. What
+  it saves is there for one core only; all together, twelve threads on six cores, kebitx's Rust goes seven times as fast as one.
+- **The 3D view's lines, in C with AVX2,** four pixels an instruction: 109 to 113 ms a frame on one core, and 105 for the Rust, four
+  at a time too. It was not kept, and showed what the time went to: of 10.5 million pixels tried a frame, 2.4 million
+  were in front of what was there. Drawing the nearest first, and passing over what is behind, made it 66 ms from 113, with
+  the same picture, pixel for pixel, in 14 130 frames of the models of two packs.
 - **The whole program optimised at once (LTO)** gained 2 %, within the noise: not kept either.
 
-### Native kernel: PNG unfiltering in Zig
+### Native kernel: C, built by Zig
 
-One optional kernel remains, and it is kebitx's own code. Undoing the PNG filters with Zig's
-`@Vector` runs at 1 228 MB/s on baseline x86-64, against 651 MB/s for the specialised Rust, on
-4 747 textures of Bedrock (186 MB). Zig brings portable SIMD here; Rust's `std::simd` is nightly only.
+The optional kernel is kebitx's own code in C (`native/c`), with no C library: the checksums of worlds, with the
+processor's own instructions, and the DEFLATE compressor, the same steps as the Rust. Zig compiles it for each target.
 
 ```bash
 cargo build --release -p kebitx-cli --features native    # needs Zig 0.14 on the PATH (or ZIG=...)
 ```
 
-On whole commands it does not show: `migrate` on Faithful 32x takes 3.19 s without it and 3.20 s
-with it. So **the prebuilt binaries are pure Rust**, and need no Zig to build. The feature stays
-for where unfiltering dominates, and is tested in CI on Windows, Linux and macOS.
+On whole commands it gains next to nothing, so **the prebuilt binaries are pure Rust**, and need no
+Zig to build. The feature is tested in CI on Windows, Linux and macOS.
 
 - **The boundary:** `crates/kebitx-native` holds it, and it is the second crate with `unsafe`.
   Without the feature it holds nothing.
-- **The proof:** `crates/kebitx-core/tests/native.rs` compares both paths on every filter case, and
-  the reports are identical in both builds.
+- **The proof:** `crates/kebitx-core/tests/native.rs` compares both paths, the compressor's bytes on every kind
+  of input among them, and the worlds converted are the same bytes in both builds.
 
 ### `kebitx migrate`, stage by stage
 
@@ -1372,8 +1398,10 @@ That rule has been applied, and it also works in reverse: code leaves when it st
 
 - **DEFLATE:** libdeflate (C) was added when it was 3.2× faster than kebitx's decoder. Once
   kebitx's own was within 4 % on real commands, libdeflate was removed.
-- **PNG unfiltering:** a Zig `@Vector` kernel is 1.9× faster in isolation, and stays as an option.
-  It does not show on whole commands, so the prebuilt binaries are pure Rust.
+- **PNG unfiltering:** a Zig `@Vector` kernel was 1.9× faster, and stayed as an option until
+  kebitx's Rust, a loop for each width of a pixel, was as fast: it was removed.
+- **The compressor:** kebitx's own, in C, is a tenth faster than its Rust, and is in the optional
+  kernel; on whole commands it does not show enough for the prebuilt binaries.
 
 See *Performance*.
 

@@ -74,7 +74,7 @@ fn mojangs_own_conversion_is_reproduced() {
         };
         let Ok(model) = resolve(
             &format!("assets/minecraft/models/block/{name}.json"),
-            std::path::Path::new("<none>"),
+            &kebitx_migrate::input::Input::folder(std::path::Path::new("<none>")),
             Some(&jar),
         ) else {
             continue;

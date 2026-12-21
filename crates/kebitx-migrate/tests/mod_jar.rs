@@ -109,7 +109,7 @@ fn a_mod_jar_becomes_custom_items_and_blocks() {
         bedrock_defs: Some(&defs),
         ..References::catalog_only(&catalog)
     };
-    let mut r = inspect(&opened.root, refs);
+    let mut r = inspect(&opened, refs);
     r.name = "demo_mod".into();
     assert_eq!(
         r.mod_info.as_ref().map(|(l, n)| (l.as_str(), n.as_str())),
@@ -171,7 +171,7 @@ fn a_mod_jar_becomes_custom_items_and_blocks() {
     );
 
     let out = root.join("out");
-    let c = convert(&opened.root, &r, &out).unwrap();
+    let c = convert(&opened, &r, &out).unwrap();
     for f in [
         "manifest.json",
         "textures/item_texture.json",

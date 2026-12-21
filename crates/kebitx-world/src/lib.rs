@@ -9,6 +9,7 @@
 pub mod bedrock;
 pub mod biomes;
 pub mod java;
+mod kept;
 pub mod leveldb;
 pub mod leveldb_write;
 

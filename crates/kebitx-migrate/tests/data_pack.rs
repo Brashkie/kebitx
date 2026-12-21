@@ -5,7 +5,7 @@
 use kebitx_core::codec::zip::ZipArchive;
 use kebitx_core::vanilla::VanillaCatalog;
 use kebitx_migrate::recipes::RecipeRefs;
-use kebitx_migrate::{convert, inspect, JavaJar, References, Verdict};
+use kebitx_migrate::{convert, input, inspect, JavaJar, References, Verdict};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -117,7 +117,7 @@ fn recipes_convert_override_or_stay() {
         "data/demo/recipe/sweet.json",
         r##"{"type":"minecraft:crafting_shapeless","ingredients":["#demo:sweet"],"result":{"id":"minecraft:paper"}}"##,
     );
-    let r = inspect(&pack, refs);
+    let r = inspect(&input::open(&pack).unwrap(), refs);
     let v = |f: &str| {
         r.entries
             .iter()
@@ -184,7 +184,7 @@ fn recipes_convert_override_or_stay() {
         both.contains("minecraft:reeds") && both.contains("minecraft:stick"),
         "{both}"
     );
-    let c = convert(&pack, &r, &out).unwrap();
+    let c = convert(&input::open(&pack).unwrap(), &r, &out).unwrap();
     let bp_out = c.behavior_out.expect("a behavior pack");
     assert!(
         bp_out.join("manifest.json").is_file() && bp_out.join("recipes/demo_cane.json").is_file()

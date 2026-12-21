@@ -142,23 +142,32 @@ impl<const N: usize> Codes<N> {
     }
     /// The best code for these frequencies with none longer than `most`.
     fn best(freq: &[u32; N], most: u8) -> Self {
-        let mut used: Vec<(u32, usize)> = freq
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| **f > 0)
-            .map(|(s, f)| (*f, s))
-            .collect();
+        const { assert!(N <= SYMBOLS) };
+        // each symbol used as its frequency above its number: in order, the rarest first, and of two
+        // as rare the lower
+        let mut used = [0u64; SYMBOLS];
+        let mut n = 0;
+        for (s, f) in freq.iter().enumerate() {
+            if *f > 0 {
+                used[n] = u64::from(*f) << 16 | s as u64;
+                n += 1;
+            }
+        }
         let mut lens = [0u8; N];
         // a code of one symbol is not whole, and readers want it whole: one more gets in
-        while used.len() < 2 {
-            let other = usize::from(used.first().is_some_and(|(_, s)| *s == 0));
-            used.push((1, other));
+        while n < 2 {
+            let other = u64::from(n == 1 && used[0] & 0xFFFF == 0);
+            used[n] = 1 << 16 | other;
+            n += 1;
         }
+        let used = &mut used[..n];
         used.sort_unstable();
         // Huffman's tree, with two queues: the leaves in order, and what they join into
-        let n = used.len();
-        let mut weight: Vec<u64> = used.iter().map(|(f, _)| u64::from(*f)).collect();
-        let mut parent = vec![0usize; n * 2 - 1];
+        let mut weight = [0u64; SYMBOLS * 2];
+        let mut parent = [0u16; SYMBOLS * 2];
+        for (w, u) in weight.iter_mut().zip(used.iter()) {
+            *w = u >> 16;
+        }
         let (mut leaf, mut joined) = (0, n);
         for new in n..n * 2 - 1 {
             let mut sum = 0;
@@ -166,14 +175,14 @@ impl<const N: usize> Codes<N> {
                 let take_leaf = leaf < n && (joined >= new || weight[leaf] <= weight[joined]);
                 let from = if take_leaf { &mut leaf } else { &mut joined };
                 sum += weight[*from];
-                parent[*from] = new;
+                parent[*from] = new as u16;
                 *from += 1;
             }
-            weight.push(sum);
+            weight[new] = sum;
         }
-        let mut depth = vec![0u32; n * 2 - 1];
+        let mut depth = [0u32; SYMBOLS * 2];
         for i in (0..n * 2 - 2).rev() {
-            depth[i] = depth[parent[i]] + 1;
+            depth[i] = depth[usize::from(parent[i])] + 1;
         }
         // those too deep go up to the limit, and others go down to make the room they need
         let most = u32::from(most);
@@ -203,11 +212,11 @@ impl<const N: usize> Codes<N> {
         }
         // the rarest get the longest
         let mut l = most;
-        for (_, symbol) in &used {
+        for u in used.iter() {
             while count[l as usize] == 0 {
                 l -= 1;
             }
-            lens[*symbol] = l as u8;
+            lens[(u & 0xFFFF) as usize] = l as u8;
             count[l as usize] -= 1;
         }
         Self::from_lens(lens)
@@ -225,9 +234,30 @@ fn fixed() -> (Codes<288>, Codes<32>) {
     (Codes::from_lens(lens), Codes::from_lens([5; 32]))
 }
 
+/// The most symbols a code has.
+const SYMBOLS: usize = 288;
+
 /// The lengths of both codes as they are sent: each symbol, its extra bits and how many.
-fn run_lengths(lens: &[u8]) -> Vec<(u8, u8, u8)> {
-    let mut out = Vec::new();
+struct Runs {
+    each: [(u8, u8, u8); LITERALS + DISTANCES],
+    len: usize,
+}
+
+impl Runs {
+    fn push(&mut self, run: (u8, u8, u8)) {
+        self.each[self.len] = run;
+        self.len += 1;
+    }
+    fn all(&self) -> &[(u8, u8, u8)] {
+        &self.each[..self.len]
+    }
+}
+
+fn run_lengths(lens: &[u8]) -> Runs {
+    let mut out = Runs {
+        each: [(0, 0, 0); LITERALS + DISTANCES],
+        len: 0,
+    };
     let mut i = 0;
     while i < lens.len() {
         let value = lens[i];
@@ -253,7 +283,7 @@ fn run_lengths(lens: &[u8]) -> Vec<(u8, u8, u8)> {
                 left -= n;
             }
         }
-        out.extend(std::iter::repeat_n((value, 0, 0), left));
+        (0..left).for_each(|_| out.push((value, 0, 0)));
     }
     out
 }
@@ -321,11 +351,14 @@ impl Block {
                 .take_while(|l| **l == 0)
                 .count();
         let dists = DISTANCES - dist.lens[1..].iter().rev().take_while(|l| **l == 0).count();
-        let mut lens = lit.lens[..lits].to_vec();
-        lens.extend_from_slice(&dist.lens[..dists]);
-        let runs = run_lengths(&lens);
+        let mut lens = [0u8; LITERALS + DISTANCES];
+        lens[..lits].copy_from_slice(&lit.lens[..lits]);
+        lens[lits..lits + dists].copy_from_slice(&dist.lens[..dists]);
+        let runs = run_lengths(&lens[..lits + dists]);
         let mut freq = [0u32; 19];
-        runs.iter().for_each(|(s, ..)| freq[usize::from(*s)] += 1);
+        runs.all()
+            .iter()
+            .for_each(|(s, ..)| freq[usize::from(*s)] += 1);
         let meta = Codes::best(&freq, 7);
         let sent = 19
             - ORDER
@@ -337,7 +370,7 @@ impl Block {
         let header = 14
             + sent as u64 * 3
             + meta.cost(&freq)
-            + runs.iter().map(|(.., n)| u64::from(*n)).sum::<u64>();
+            + runs.all().iter().map(|(.., n)| u64::from(*n)).sum::<u64>();
         let own = header + lit.cost(&self.lit) + dist.cost(&self.dist);
         let each = |freq: &[u32], lens: &[u8]| -> u64 {
             let pairs = freq.iter().zip(lens);
@@ -366,10 +399,10 @@ impl Block {
             for symbol in &ORDER[..sent] {
                 w.put(u32::from(meta.lens[*symbol]), 3);
             }
-            for (symbol, extra, n) in runs {
-                let s = usize::from(symbol);
+            for (symbol, extra, n) in runs.all() {
+                let s = usize::from(*symbol);
                 w.put(u32::from(meta.bits[s]), u32::from(meta.lens[s]));
-                w.put(u32::from(extra), u32::from(n));
+                w.put(u32::from(*extra), u32::from(*n));
             }
             self.tokens_with(w, &lit, &dist);
         }
@@ -546,7 +579,7 @@ impl Effort {
 
 /// How many bytes two pieces have the same from their start, eight at a time.
 #[inline(always)]
-fn same_bytes(a: &[u8], b: &[u8]) -> usize {
+pub(super) fn same_bytes(a: &[u8], b: &[u8]) -> usize {
     let (a8, _) = a.as_chunks::<8>();
     let (b8, _) = b.as_chunks::<8>();
     for (i, (x, y)) in a8.iter().zip(b8).enumerate() {
@@ -570,8 +603,17 @@ pub fn deflate(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The same, after what `out` has.
+/// The same, after what `out` has. With the native kernel, its C writes the same bytes.
 pub fn deflate_into(data: &[u8], effort: Effort, out: &mut Vec<u8>) {
+    #[cfg(feature = "native")]
+    if kebitx_native::deflate(data, effort.chain, effort.nice, effort.lazy, out) {
+        return;
+    }
+    deflate_into_rust(data, effort, out)
+}
+
+/// The same, without the native kernel: what it must always agree with.
+pub fn deflate_into_rust(data: &[u8], effort: Effort, out: &mut Vec<u8>) {
     KEPT.with_borrow_mut(|kept| {
         let Kept {
             chains,

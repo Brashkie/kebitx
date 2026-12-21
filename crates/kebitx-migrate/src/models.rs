@@ -25,13 +25,14 @@ use kebitx_core::java_model;
 pub use kebitx_core::java_model::{model_path, Resolved};
 use kebitx_core::json::{Json, JsonMap};
 use std::collections::BTreeMap;
-use std::path::Path;
 
 /// The model at `path` with its parents applied, from the pack, else from the Java game.
-pub fn resolve(path: &str, pack: &Path, jar: Option<&JavaJar>) -> Result<Resolved, String> {
-    java_model::resolve(path, &|p| {
-        std::fs::read(pack.join(p)).ok().or_else(|| jar?.read(p))
-    })
+pub fn resolve(
+    path: &str,
+    pack: &crate::input::Input,
+    jar: Option<&JavaJar>,
+) -> Result<Resolved, String> {
+    java_model::resolve(path, &|p| pack.read(p).or_else(|| jar?.read(p)))
 }
 
 /// The geometry and what in it could not be checked against the game.

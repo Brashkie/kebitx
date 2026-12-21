@@ -18,6 +18,7 @@
 //! Blocks with states (facing, age, ...) need permutations; items with cubes
 //! need attachables: both go to the task list.
 
+use crate::input::Input;
 use crate::java::JavaJar;
 use crate::models;
 use kebitx_core::json::{Json, JsonMap};
@@ -104,13 +105,11 @@ fn texture_file(id: &str) -> String {
 }
 
 /// Does the parent chain of the model at `path` pass through `needle`?
-fn chain_has(path: &str, root: &Path, jar: Option<&JavaJar>, needle: &str) -> bool {
+fn chain_has(path: &str, root: &Input, jar: Option<&JavaJar>, needle: &str) -> bool {
     let mut next = Some(path.to_string());
     for _ in 0..32 {
         let Some(p) = next.take() else { return false };
-        let text = std::fs::read(root.join(&p))
-            .ok()
-            .or_else(|| jar.and_then(|j| j.read(&p)));
+        let text = root.read(&p).or_else(|| jar.and_then(|j| j.read(&p)));
         let Some(parent) = text
             .and_then(|t| kebitx_core::json::parse(&String::from_utf8_lossy(&t)).ok())
             .and_then(|j| j.get("parent").and_then(Json::as_str).map(str::to_string))
@@ -125,15 +124,15 @@ fn chain_has(path: &str, root: &Path, jar: Option<&JavaJar>, needle: &str) -> bo
     false
 }
 
-fn has_transparency(root: &Path, file: &str) -> bool {
-    crate::content::decode_file(&root.join(file))
+fn has_transparency(root: &Input, file: &str) -> bool {
+    crate::content::decode_in(root, file)
         .is_some_and(|img| img.pixels.as_chunks::<4>().0.iter().any(|p| p[3] < 255))
 }
 
 /// Adapt the items and blocks of namespace `ns`.
 pub fn adapt(
     ns: &str,
-    root: &Path,
+    root: &Input,
     files: &[String],
     jar: Option<&JavaJar>,
     defs: &BedrockDefs,
@@ -147,8 +146,7 @@ pub fn adapt(
             let code = f.rsplit('/').next()?.trim_end_matches(".json").to_string();
             Some((
                 code,
-                kebitx_core::json::parse(&kebitx_core::filesystem::read_text(&root.join(f)).ok()?)
-                    .ok()?,
+                kebitx_core::json::parse(&root.read_text(f).ok()?).ok()?,
             ))
         })
         .collect();
@@ -181,7 +179,8 @@ pub fn adapt(
             .trim_end_matches(".json")
             .to_string();
         block_names.insert(name.clone());
-        let Some(state) = kebitx_core::filesystem::read_text(&root.join(f))
+        let Some(state) = root
+            .read_text(f)
             .ok()
             .and_then(|t| kebitx_core::json::parse(&t).ok())
         else {
@@ -538,7 +537,7 @@ fn block_geometry(
     ns: &str,
     flat: &str,
     model_id: &str,
-    root: &Path,
+    root: &Input,
     has: &dyn Fn(&str) -> bool,
     jar: Option<&JavaJar>,
     out: &mut ModOutput,
@@ -621,7 +620,7 @@ pub fn stateful_block(
     ns: &str,
     name: &str,
     variants: &JsonMap,
-    root: &Path,
+    root: &Input,
     has: &dyn Fn(&str) -> bool,
     jar: Option<&JavaJar>,
     out: &mut ModOutput,

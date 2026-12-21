@@ -94,6 +94,8 @@ struct Picture {
     frames: Vec<(u32, f64)>,
     /// Some of its pixels are seen through.
     glassy: bool,
+    /// Some are drawn with what is not seen through, and still let a little of what is behind in.
+    hazy: bool,
 }
 
 impl Picture {
@@ -103,9 +105,13 @@ impl Picture {
     }
 
     fn of(image: Rgba, tall: u32, frames: Vec<(u32, f64)>) -> Picture {
-        let alphas = image.pixels.iter().skip(3).step_by(4);
+        let has = |of: std::ops::Range<u8>| {
+            let mut alphas = image.pixels.iter().skip(3).step_by(4);
+            alphas.any(|a| of.contains(a))
+        };
         Picture {
-            glassy: alphas.into_iter().any(|a| (8..250).contains(a)),
+            glassy: has(8..250),
+            hazy: has(250..255),
             image,
             tall,
             frames,
@@ -658,6 +664,8 @@ impl View {
                 h: 0,
                 color: Vec::new(),
                 depth: Vec::new(),
+                owner: Vec::new(),
+                least: Vec::new(),
             };
             loop {
                 let next = bands.lock().ok().and_then(|mut b| b.next());
@@ -778,7 +786,12 @@ impl View {
             };
             let c = [corner(0), corner(1), corner(2), corner(3)];
             for corners in [[c[0], c[1], c[2]], [c[0], c[2], c[3]]] {
-                out.push(Triangle { corners, paint });
+                let order = out.len() as u32;
+                out.push(Triangle {
+                    corners,
+                    paint,
+                    order,
+                });
                 if !marked && !picture.is_some_and(|p| p.glassy) {
                     continue;
                 }
@@ -789,8 +802,21 @@ impl View {
                 seen_through.push(Triangle {
                     corners,
                     paint: through,
+                    order: 0,
                 });
             }
+        }
+        for (i, t) in seen_through.iter_mut().enumerate() {
+            t.order = (out.len() + i) as u32;
+        }
+        // The nearest first, and most of what is behind is passed over. What covers all under it
+        // gives the same picture in any order, as `order` says who is there of two as near; what
+        // lets something in does not, and is left as it was.
+        let mixes = self.pictures.iter().flatten().any(|p| p.hazy);
+        let number = |t: &Triangle| t.corners.iter().all(|c| (c.x + c.y + c.near).is_finite());
+        if !mixes && out.iter().all(number) {
+            let near = |t: &Triangle| t.corners.iter().map(|c| c.near).sum::<f64>();
+            out.sort_by(|a, b| near(b).total_cmp(&near(a)));
         }
         out.append(&mut seen_through);
         out
@@ -938,7 +964,7 @@ fn moving(part: &str) -> (Vec<Moving>, Vec<Written>) {
             controllers.extend(one.map(|(_, b)| (name.to_string(), id.to_string(), b.clone())));
         }
     }
-    out.sort_by_key(|m: &Moving| m.name.to_lowercase());
+    out.sort_by_cached_key(|m: &Moving| m.name.to_lowercase());
     (out, controllers)
 }
 
@@ -1070,6 +1096,8 @@ struct Corner {
 struct Triangle<'a> {
     corners: [Corner; 3],
     paint: Paint<'a>,
+    /// Its place among all, as the model has them: of two as near, the first is seen.
+    order: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -1134,7 +1162,15 @@ struct Layer {
     h: usize,
     color: Vec<u32>,
     depth: Vec<f32>,
+    /// The `order` of what is drawn there.
+    owner: Vec<u32>,
+    /// Of each piece of `PIECE` pixels of a line, no more than the least of their depths: what is
+    /// drawn only adds depth, so it stays true while it is not brought up to date.
+    least: Vec<f32>,
 }
+
+/// Pixels of a line that a triangle can pass over at once, when all of them are in front of it.
+const PIECE: usize = 16;
 
 impl Layer {
     /// Other lines, with nothing on them.
@@ -1144,6 +1180,11 @@ impl Layer {
         self.color.resize(self.w * h, ground);
         self.depth.clear();
         self.depth.resize(self.w * h, 0.0);
+        // nothing is before what is on the ground
+        self.owner.clear();
+        self.owner.resize(self.w * h, 0);
+        self.least.clear();
+        self.least.resize(self.w.div_ceil(PIECE) * h, 0.0);
     }
 
     fn triangle(&mut self, t: &Triangle) {
@@ -1173,23 +1214,77 @@ impl Layer {
                     to = from;
                 }
             }
-            for x in edge(from, self.w)..edge(to, self.w) {
+            let (start, end) = (edge(from, self.w), edge(to, self.w));
+            if end <= start {
+                continue;
+            }
+            // The nearest the triangle comes on a piece of the line is at one of its ends, as near goes
+            // in a straight line, and a little more for how it is rounded. A piece whose every pixel
+            // is nearer already is passed over: none of them would be drawn.
+            let near_at = |x: usize| {
                 let px = x as f64 + 0.5;
                 let (q, r) = (q0 + dq * px, r0 + dr * px);
-                let p = 1.0 - q - r;
+                a.near * (1.0 - q - r) + b.near * q + c.near * r
+            };
+            let slack = (a.near.abs() + b.near.abs() + c.near.abs()) * 1e-9;
+            let pieces = self.w.div_ceil(PIECE);
+            for piece in start / PIECE..=(end - 1) / PIECE {
+                let (lo, hi) = (start.max(piece * PIECE), end.min(piece * PIECE + PIECE));
+                let (first, last) = (near_at(lo), near_at(hi - 1));
+                let sure = (first + last + slack).is_finite();
+                if sure && ((first.max(last) + slack) as f32) < self.least[y * pieces + piece] {
+                    continue;
+                }
+                self.pixels(t, y, lo..hi, (q0, dq, r0, dr));
+                // what is in front now: a depth that is not a number is never passed over
+                let line = &self.depth[y * self.w..(y + 1) * self.w];
+                let here = &line[piece * PIECE..(piece * PIECE + PIECE).min(self.w)];
+                self.least[y * pieces + piece] = here.iter().fold(f32::INFINITY, |least, d| {
+                    if d.is_nan() || least == f32::NEG_INFINITY {
+                        f32::NEG_INFINITY
+                    } else {
+                        least.min(*d)
+                    }
+                });
+            }
+        }
+    }
+
+    /// Some pixels of a line of a triangle, four at a time: each pixel of a line of a triangle is on
+    /// its own, and the same steps on four at once are vectors, the very same numbers as one by one.
+    fn pixels(
+        &mut self,
+        t: &Triangle,
+        y: usize,
+        xs: std::ops::Range<usize>,
+        (q0, dq, r0, dr): (f64, f64, f64, f64),
+    ) {
+        let [a, b, c] = &t.corners;
+        let end = xs.end;
+        for x in xs.step_by(4) {
+            let (mut q, mut r, mut p, mut near) = ([0.0f64; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
+            for k in 0..4 {
+                let px = (x + k) as f64 + 0.5;
+                (q[k], r[k]) = (q0 + dq * px, r0 + dr * px);
+                p[k] = 1.0 - q[k] - r[k];
+                near[k] = a.near * p[k] + b.near * q[k] + c.near * r[k];
+            }
+            for k in 0..4.min(end - x) {
+                let (p, q, r, near) = (p[k], q[k], r[k], near[k]);
                 if p < 0.0 || q < 0.0 || r < 0.0 {
                     continue;
                 }
-                let near = a.near * p + b.near * q + c.near * r;
-                let at = y * self.w + x;
-                if near as f32 <= self.depth[at] {
+                let at = y * self.w + x + k;
+                let (there, here) = (self.depth[at], near as f32);
+                if here < there || here == there && t.order >= self.owner[at] {
                     continue;
                 }
                 let u = (a.u * p + b.u * q + c.u * r) / near;
                 let v = (a.v * p + b.v * q + c.v * r) / near;
                 if let Some((color, alpha)) = t.paint.at(u, v) {
                     self.color[at] = mix(self.color[at], color, alpha);
-                    self.depth[at] = near as f32;
+                    self.depth[at] = here;
+                    self.owner[at] = t.order;
                 }
             }
         }
@@ -1230,6 +1325,94 @@ mod tests {
             }
         }
         p
+    }
+
+    /// What is passed over and the order things are drawn in change no pixel: cubes one inside another,
+    /// with faces in the same place, as one after another with each pixel tried would draw them.
+    #[test]
+    fn nearest_first_is_the_same_picture() {
+        let mut x = 11u32;
+        let mut next = |most: u32| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (x >> 16) % most
+        };
+        let cubes: Vec<String> = (0..24)
+            .map(|_| {
+                let (o, s) = ([0; 3].map(|_| next(5)), [0; 3].map(|_| next(4) + 1));
+                let uv = [next(12), next(12)];
+                format!(r#"{{"origin": {o:?}, "size": {s:?}, "uv": {uv:?}}}"#)
+            })
+            .collect();
+        let text = format!(
+            r#"{{"minecraft:geometry": [{{"description": {{"identifier": "geometry.a",
+            "texture_width": 16, "texture_height": 16}}, "bones": [{{"name": "b", "cubes": [{}]}}]}}]}}"#,
+            cubes.join(",")
+        );
+        let model = parse_models(&json::parse(&text).unwrap()).remove(0);
+        // all or nothing, some seen through, and some that let a little in
+        for alphas in [[255, 255, 0], [255, 120, 30], [255, 252, 0]] {
+            let mut image = Rgba::new(16, 16);
+            for p in image.pixels.as_chunks_mut::<4>().0 {
+                let c = [next(256), next(256), next(256)].map(|c| c as u8);
+                p.copy_from_slice(&[c[0], c[1], c[2], alphas[next(3) as usize]]);
+            }
+            for marked in [HashSet::new(), HashSet::from([1, 7])] {
+                let view = View::of(model.clone(), Some(image.clone()), marked).unwrap();
+                for i in 0..8 {
+                    let camera = Camera {
+                        turn: f64::from(i) * 45.0,
+                        tilt: f64::from(i * 20) - 60.0,
+                        zoom: 1.0 + f64::from(i),
+                    };
+                    let (w, h) = (118, 90);
+                    let mut triangles = view.triangles(camera, w, h);
+                    let mut layer = Layer {
+                        w,
+                        from: 0,
+                        h: 0,
+                        color: Vec::new(),
+                        depth: Vec::new(),
+                        owner: Vec::new(),
+                        least: Vec::new(),
+                    };
+                    layer.clear(0, h, GROUND);
+                    triangles.iter().for_each(|t| layer.triangle(t));
+                    triangles.sort_by_key(|t| t.order);
+                    assert!(layer.color == plainly(&triangles, w, h), "{alphas:?}, {i}");
+                }
+            }
+        }
+    }
+
+    /// Triangles one after another, each pixel tried, with nothing passed over.
+    fn plainly(triangles: &[Triangle], w: usize, h: usize) -> Vec<u32> {
+        let (mut color, mut depth) = (vec![GROUND; w * h], vec![0f32; w * h]);
+        for t in triangles {
+            let [a, b, c] = &t.corners;
+            let whole = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+            if whole.abs() < 1e-9 {
+                continue;
+            }
+            let (dq, dr) = ((c.y - a.y) / whole, (a.y - b.y) / whole);
+            for at in 0..w * h {
+                let (px, py) = ((at % w) as f64 + 0.5, (at / w) as f64 + 0.5);
+                let q0 = (-(c.x - a.x) * (py - a.y) - a.x * (c.y - a.y)) / whole;
+                let r0 = ((b.x - a.x) * (py - a.y) + a.x * (b.y - a.y)) / whole;
+                let (q, r) = (q0 + dq * px, r0 + dr * px);
+                let p = 1.0 - q - r;
+                let near = a.near * p + b.near * q + c.near * r;
+                if p < 0.0 || q < 0.0 || r < 0.0 || near as f32 <= depth[at] {
+                    continue;
+                }
+                let u = (a.u * p + b.u * q + c.u * r) / near;
+                let v = (a.v * p + b.v * q + c.v * r) / near;
+                if let Some((over, alpha)) = t.paint.at(u, v) {
+                    color[at] = mix(color[at], over, alpha);
+                    depth[at] = near as f32;
+                }
+            }
+        }
+        color
     }
 
     /// The front of an entity, seen from the front, is as its texture is drawn: not mirrored.

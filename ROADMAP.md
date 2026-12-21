@@ -473,6 +473,7 @@ which converts terrain both ways but leaves most entities behind.
 - [x] Java to Bedrock on every core: 62 s to 18 s for a world of 983 million blocks, the same world written
 - [x] Both ways again (2.12.0): to Java 21 s to 5.8 s and 1 273 MB to 420 MB; to Bedrock 23 s to 15.6 s and 1 757 MB to 680 MB, and
   the world it writes is compressed as the game's own, 859 MB to 156 MB
+- [x] And again (2.13.0), the same bytes written: to Java 5.1 s to 4.1 s, to Bedrock 13.6 s to 5.9 s; reading a world, twice as fast
 - [x] States a world itself can prove: a vine needs a block behind it, so which bit is which side can be read
   from thousands of them
 - [ ] The other blocks one game splits: `wool` against `white_wool`

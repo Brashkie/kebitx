@@ -7,6 +7,56 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.13.0] - 2026-12-21
+
+The whole engine, faster, with what it writes and what it reports the same, byte for byte.
+
+### Changed
+
+- **Java to Bedrock, 13.6 s to 5.9 s; Bedrock to Java, 5.1 s to 4.1 s,** on the same world and the same computer, with
+  every file written the same, byte for byte (218 and 423 files compared). They take more memory for it while they work: 890 MB
+  at most to Bedrock, from 680, and 575 MB to Java, from 420.
+  - **What waits to be sorted, packed four times as fast,** with a packing of its own that never leaves memory: DEFLATE was used
+    to write each part, to read it again a second later, and to write it once more.
+  - **One band of the world is written while the next is read,** and what each game says, the new world, entities and the sorting of
+    half a million keys are on every core.
+  - **Each part turned in one pass:** heights from the top down, and no further than where every column has met a block.
+  - **Reading back a Bedrock world, 4.4 s to 1.6 s.** Each block of the database was uncompressed into memory that grew,
+    and was copied each time; and given back by one core, while eleven asked for more. Now the memory of a group of
+    blocks is used again by the next, and the keys already met are kept as numbers.
+  - **The same states, written once.** Each part's palette was made again, entry by entry, and written: now each state is
+    written once and its bytes are used by every part that has it.
+  - **What the game proves, read where it lies.** Of the thousands of structures of the game, only palettes and jigsaws
+    are made into values, and not their blocks: with the next, 31 % fewer asks for memory in a conversion.
+  - **Entries of palettes read once for every core,** and not once for each of the hundreds of threads a world is read by.
+  - **The compressor** makes its codes with no memory of its own: 93 to 113 MB/s on small inputs.
+  - **Packed in bits** with a loop for each width, and the check of each part on four sums at once.
+- **`kebitx world` twice as fast,** on a Java world (1.85 s to 0.90 s) and on a Bedrock one (2.96 s to 1.48 s), with the
+  same report, word for word: chunks are read where they lie, and not made into trees of values, and a part's blocks are
+  counted from its packed numbers.
+- **`kebitx migrate` of a `.zip` or a `.jar` never writes it out:** it is read in memory. A pack of 3 500 files, 2.84 s to
+  0.90 s; the game's own `.jar` (34 000 files), 12.6 s to 1.5 s. The pack written is the same, file for file, and is written on
+  every core.
+- **`kebitx analyze`, 0.30 s to 0.25 s** on large packs: each texture is read once, and each folder listed once, for every
+  stage; and a picture is told what it is by the bytes read already.
+- **On Windows, the system's newer heap,** in the CLI and in the app: conversions take 10 % less, as the cores no longer wait for each other to ask for memory. It costs memory while
+  it works, 115 MB more at most to Java and 13 MB to Bedrock, and gives it back in seconds: 71 MB are left after a
+  conversion, and 78 before. Windows before 10 2004 passes over it.
+- **The 3D view, a third faster on every core and 42 % on one,** with the same picture, pixel for pixel: the nearest faces are
+  drawn first, and what is behind is passed over sixteen pixels at a time. A model of 139 cubes at 1280 by 720, 21 ms to 14 ms
+  a frame, and 113 ms to 66 ms on one core.
+- **PNG decoding,** in Rust, twice as fast: a loop for each width of a pixel. 791 to 1 777 MB/s.
+- `kebitx blocks`, 0.57 s to 0.43 s.
+- The app's lists of models, pictures and worlds are sorted with each name in small letters made once, and not at each
+  comparison.
+- With `--features native`, the compressor is in C (`native/c/deflate.c`), the same steps and the same bytes: Rust, C and
+  Zig were measured on what two conversions compress, and C and Zig tied, a tenth ahead of Rust.
+
+### Removed
+
+- **The Zig kernel for PNG unfiltering**, since 2.3.0: kebitx's Rust is now as fast (1 777 MB/s against 1 757). The native
+  kernel is C, which Zig still builds.
+
 ## [2.12.0] - 2026-12-20
 
 ### Added
@@ -717,7 +767,8 @@ packs and mods to Bedrock. It is written in Rust with the standard library only.
 - Java shaders have no general Bedrock equivalent.
 - The tests were run on Windows by the author. Linux and macOS are covered by CI.
 
-[Unreleased]: https://github.com/Brashkie/kebitx/compare/v2.12.0...HEAD
+[Unreleased]: https://github.com/Brashkie/kebitx/compare/v2.13.0...HEAD
+[2.13.0]: https://github.com/Brashkie/kebitx/compare/v2.12.0...v2.13.0
 [2.12.0]: https://github.com/Brashkie/kebitx/compare/v2.11.0...v2.12.0
 [2.11.0]: https://github.com/Brashkie/kebitx/compare/v2.10.0...v2.11.0
 [2.10.0]: https://github.com/Brashkie/kebitx/compare/v2.9.0...v2.10.0

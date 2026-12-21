@@ -34,10 +34,15 @@ const MOST_POINTS: usize = 24;
 
 /// The picture in a file, whatever its name says it is. `Ok(None)`: a kind that is not read here.
 pub fn load(file: &Path) -> Result<Option<Rgba>, String> {
-    let Some(info) = probe(file) else {
+    // read once, and told what it is by its own bytes
+    let bytes = match crate::snapshot::read(file) {
+        Ok(bytes) => bytes,
+        // as before: not an image that can be opened is no image, and one that can, damage
+        Err(e) => return probe(file).map_or(Ok(None), |_| Err(e.to_string())),
+    };
+    let Some(info) = crate::image::probe_bytes(file, &bytes) else {
         return Ok(None);
     };
-    let bytes = crate::snapshot::read(file).map_err(|e| e.to_string())?;
     let picture = match info.format {
         Format::Png => png::decode(&bytes),
         Format::Tga => tga::decode(&bytes),

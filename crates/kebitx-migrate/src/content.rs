@@ -131,6 +131,12 @@ pub fn decode(name: &str, bytes: &[u8]) -> Option<Rgba> {
     Some(img.visible())
 }
 
+/// A picture of what is read, at most as large as an asset can be.
+pub fn decode_in(java: &crate::input::Input, rel: &str) -> Option<Rgba> {
+    let bytes = java.read_limited(rel, kebitx_core::filesystem::MAX_ASSET_BYTES)?;
+    decode(&java.path.join(rel).to_string_lossy(), &bytes)
+}
+
 pub fn decode_file(path: &Path) -> Option<Rgba> {
     let bytes =
         kebitx_core::filesystem::read_limited(path, kebitx_core::filesystem::MAX_ASSET_BYTES)

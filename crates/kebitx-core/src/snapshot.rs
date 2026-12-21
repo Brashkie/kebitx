@@ -24,6 +24,8 @@ use std::sync::{Arc, Mutex};
 struct Files {
     there: HashMap<PathBuf, Arc<[u8]>>,
     bytes: usize,
+    /// The files under each folder listed, as they were found.
+    listed: HashMap<PathBuf, Arc<[PathBuf]>>,
 }
 
 /// No more than this is kept at once: a phone has to hold it too. What does not fit is read again.
@@ -43,6 +45,11 @@ pub fn disable() {
     if let Ok(mut f) = FILES.lock() {
         *f = None;
     }
+}
+
+/// Whether contents are being kept.
+pub fn enabled() -> bool {
+    FILES.lock().is_ok_and(|f| f.is_some())
 }
 
 /// A snapshot for as long as this lives, whatever way its analysis ends.
@@ -97,6 +104,37 @@ pub fn read(path: impl AsRef<Path>) -> io::Result<Arc<[u8]>> {
         }
     }
     Ok(bytes)
+}
+
+/// The files under `dir`, as `list` finds them, once while the snapshot is enabled: every stage of an
+/// analysis goes through the same folders, and listing them was a quarter of some. Under a folder
+/// listed already, what is in it is taken from that listing, in the same order. `None` when the
+/// snapshot is not enabled.
+pub fn listing(dir: &Path, list: impl FnOnce() -> Vec<PathBuf>) -> Option<Arc<[PathBuf]>> {
+    {
+        let guard = FILES.lock().ok()?;
+        let files = guard.as_ref()?;
+        if let Some(there) = files.listed.get(dir) {
+            return Some(there.clone());
+        }
+        let above = files
+            .listed
+            .iter()
+            .find(|(folder, _)| dir.starts_with(folder))
+            .map(|(_, all)| all.clone());
+        if let Some(all) = above {
+            let inside: Vec<PathBuf> = all.iter().filter(|p| p.starts_with(dir)).cloned().collect();
+            return Some(inside.into());
+        }
+    }
+    // listed outside the lock: other threads keep going meanwhile
+    let found: Arc<[PathBuf]> = list().into();
+    if let Ok(mut guard) = FILES.lock() {
+        if let Some(files) = guard.as_mut() {
+            files.listed.insert(dir.to_path_buf(), found.clone());
+        }
+    }
+    Some(found)
 }
 
 /// `std::fs::read_to_string`, through the snapshot when it is enabled.

@@ -71,8 +71,8 @@ impl Sources {
     /// Only what the pack at `pack` can use: recipes and loot tables when it
     /// has `data/`, entity geometry when it has OptiFine models (each takes
     /// seconds to read from the games). `None` reads everything.
-    pub fn discover_for(pack: Option<&std::path::Path>, pack_format: Option<u32>) -> Self {
-        let needs = |rel: &str| pack.is_none_or(|p| p.join(rel).is_dir());
+    pub fn discover_for(pack: Option<&input::Input>, pack_format: Option<u32>) -> Self {
+        let needs = |rel: &str| pack.is_none_or(|p| p.has_dir(rel));
         let java = JavaAssets::discover();
         let java_sounds = java.as_ref().and_then(|j| j.sounds_json());
         let java_jar = java.as_ref().and_then(|j| j.jar_for(pack_format));
@@ -92,14 +92,7 @@ impl Sources {
             .filter(|_| needs("assets/minecraft/optifine/cem"))
             .map(cem::BedrockGeometry::from_install);
         // a namespace of its own under assets/: a mod, or a pack with mod content
-        let has_mod = pack.is_none_or(|p| {
-            std::fs::read_dir(p.join("assets"))
-                .map(|d| {
-                    d.flatten()
-                        .any(|e| e.path().is_dir() && e.file_name() != "minecraft")
-                })
-                .unwrap_or(false)
-        });
+        let has_mod = pack.is_none_or(|p| p.folders_in("assets").iter().any(|d| d != "minecraft"));
         let bedrock_defs = install
             .as_deref()
             .filter(|_| has_mod)

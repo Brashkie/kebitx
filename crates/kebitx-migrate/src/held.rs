@@ -369,6 +369,42 @@ pub struct HeldReport {
 }
 
 impl HeldReport {
+    /// With another's counts: of what was converted on another core.
+    pub fn add(&mut self, other: HeldReport) {
+        let HeldReport {
+            written,
+            partial,
+            lost,
+            inferred_type,
+            items_written,
+            items_lost,
+            item_data_lost,
+            items_likely,
+            loot_lost,
+            sign_style_lost,
+            sign_lines_lost,
+            chests_joined,
+            chests_left_single,
+        } = other;
+        for (mine, more) in [
+            (&mut self.written, written),
+            (&mut self.partial, partial),
+            (&mut self.lost, lost),
+            (&mut self.items_lost, items_lost),
+            (&mut self.loot_lost, loot_lost),
+        ] {
+            crate::beings::add_counts(mine, more);
+        }
+        self.inferred_type += inferred_type;
+        self.items_written += items_written;
+        self.item_data_lost += item_data_lost;
+        self.items_likely += items_likely;
+        self.sign_style_lost += sign_style_lost;
+        self.sign_lines_lost += sign_lines_lost;
+        self.chests_joined += chests_joined;
+        self.chests_left_single += chests_left_single;
+    }
+
     /// Is anything not there, or not as it was?
     pub fn lost_anything(&self) -> bool {
         !self.partial.is_empty()

@@ -7,6 +7,15 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// What one file of the pack is made of.
+enum Job<'a> {
+    Bytes(Vec<u8>),
+    /// A picture the report made, by its Bedrock path.
+    Image(&'a str),
+    /// A file of the Java pack, as it is.
+    Copy(&'a str),
+}
+
 #[derive(Debug)]
 pub struct Converted {
     pub out: PathBuf,
@@ -22,7 +31,7 @@ pub struct Converted {
 /// Write the Bedrock pack into `out`, which must not exist or be empty: a
 /// conversion never deletes or overwrites anything that was there.
 pub fn convert(
-    java_root: &Path,
+    java: &crate::input::Input,
     report: &MigrationReport,
     out: &Path,
 ) -> Result<Converted, String> {
@@ -58,6 +67,9 @@ pub fn convert(
         Some(dir) => fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display())),
         None => Ok(()),
     };
+    // which file goes where is decided in order; then the folders, once each, and the files on every
+    // core: one after another, a pack of thousands took a second
+    let mut jobs: Vec<(PathBuf, Job)> = Vec::new();
     for e in entries {
         let Some(target) = &e.bedrock else { continue };
         if target.starts_with("behavior_pack/") {
@@ -72,28 +84,41 @@ pub fn convert(
             }
             continue;
         }
-        let dst = out.join(target);
-        mkdir(&dst)?;
-        let write = |bytes: Vec<u8>| {
-            fs::write(&dst, bytes).map_err(|err| format!("{}: {err}", dst.display()))
-        };
-        match target.as_str() {
-            MANIFEST => write(manifest(report).into_bytes())?,
-            FLIPBOOKS => write(crate::flipbook::flipbooks_file(&report.flipbooks).into_bytes())?,
-            SOUND_DEFINITIONS => {
-                write(crate::sounds::definitions_file(&report.sound_definitions).into_bytes())?
+        let job = match target.as_str() {
+            MANIFEST => Job::Bytes(manifest(report).into_bytes()),
+            FLIPBOOKS => {
+                Job::Bytes(crate::flipbook::flipbooks_file(&report.flipbooks).into_bytes())
             }
-            t if report.images.contains_key(t) => write(png::encode(&report.images[t]))?,
+            SOUND_DEFINITIONS => {
+                Job::Bytes(crate::sounds::definitions_file(&report.sound_definitions).into_bytes())
+            }
+            t if report.images.contains_key(t) => Job::Image(t),
             t if t.starts_with("texts/") && t.ends_with(".lang") => {
                 let code = t.trim_start_matches("texts/").trim_end_matches(".lang");
-                write(crate::lang::lang_file(&report.texts[code]).into_bytes())?
+                Job::Bytes(crate::lang::lang_file(&report.texts[code]).into_bytes())
             }
-            _ => {
-                fs::copy(java_root.join(&e.java), &dst)
-                    .map_err(|err| format!("{}: {err}", e.java))?;
-            }
-        }
+            _ => Job::Copy(&e.java),
+        };
+        jobs.push((out.join(target), job));
         converted.files += 1;
+    }
+    let folders: BTreeSet<&Path> = jobs.iter().filter_map(|(dst, _)| dst.parent()).collect();
+    for dir in folders {
+        fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    }
+    let written = kebitx_core::par::par_map(&jobs, |(dst, job)| {
+        let write =
+            |bytes: &[u8]| fs::write(dst, bytes).map_err(|err| format!("{}: {err}", dst.display()));
+        match job {
+            Job::Bytes(bytes) => write(bytes),
+            Job::Image(t) => write(&png::encode(&report.images[*t])),
+            Job::Copy(java_file) => java
+                .copy_to(java_file, dst)
+                .map_err(|err| format!("{java_file}: {err}")),
+        }
+    });
+    if let Some(error) = written.into_iter().find_map(Result::err) {
+        return Err(error);
     }
     // the languages a pack provides are listed, as the game expects
     if !report.texts.is_empty() {

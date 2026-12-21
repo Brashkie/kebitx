@@ -2,12 +2,14 @@
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity type="win32" name="Kebitx.App" version="1.0.0.0" processorArchitecture="*"/>
   <description>Kebitx</description>
-  <!-- sharp on every screen, long paths, and file names in any alphabet -->
+  <!-- sharp on every screen, long paths, file names in any alphabet, and Windows' newer heap (10 2004
+       on; older ones pass over it), where the cores do not wait for each other to ask for memory -->
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
       <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
       <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
       <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+      <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
     </windowsSettings>
   </application>
 </assembly>

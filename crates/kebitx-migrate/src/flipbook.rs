@@ -19,7 +19,6 @@
 
 use kebitx_core::json::{Json, JsonMap};
 use kebitx_core::vanilla::{TileRef, VanillaCatalog};
-use std::path::Path;
 
 /// More repeated frames than this is no animation a person wrote.
 const MAX_FRAMES: usize = 4096;
@@ -27,7 +26,7 @@ const MAX_FRAMES: usize = 4096;
 /// The flipbook entry for `png` (in the Java pack) placed at `target_stem`
 /// (`textures/blocks/lava_still`), or why there is none.
 pub fn flipbook(
-    java_root: &Path,
+    java: &crate::input::Input,
     png: &str,
     target_stem: &str,
     catalog: &VanillaCatalog,
@@ -49,14 +48,16 @@ pub fn flipbook(
             ),
         },
     };
-    let meta = kebitx_core::filesystem::read_text(&java_root.join(format!("{png}.mcmeta")))
+    let meta = java
+        .read_text(&format!("{png}.mcmeta"))
         .ok()
         .and_then(|s| kebitx_core::json::parse(&s).ok())
         .ok_or("animation (.mcmeta) that cannot be read")?;
     let anim = meta
         .get("animation")
         .ok_or("a .mcmeta without an animation")?;
-    let (w, h) = kebitx_core::image::dimensions(&java_root.join(png))
+    let (w, h) = java
+        .dimensions(png)
         .ok_or("animated texture whose size cannot be read")?;
     let num = |k: &str| match anim.get(k) {
         None => Ok(None),

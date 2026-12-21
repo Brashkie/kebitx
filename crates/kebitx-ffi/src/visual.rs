@@ -557,6 +557,8 @@ pub(crate) fn gallery(root: &Path, go: Progress) -> Option<String> {
     if !go(tr("Looking for models and textures"), 0, 2) {
         return Some(cancelled(root));
     }
+    // each part of the gallery goes through the same folders and files: each is read once
+    let _kept = kebitx_core::snapshot::Kept::now();
     let packs = packs_of(root);
     let rps: Vec<&Pack> = packs
         .iter()
@@ -677,9 +679,9 @@ pub(crate) fn gallery(root: &Path, go: Progress) -> Option<String> {
     });
     let mut notes: Vec<String> = models.into_iter().flatten().collect();
     let models = notes.len();
-    notes.sort_by_key(|n| n.to_lowercase());
+    notes.sort_by_cached_key(|n| n.to_lowercase());
     let mut pictures: Vec<String> = pictures.into_iter().flatten().collect();
-    pictures.sort_by_key(|n| n.to_lowercase());
+    pictures.sort_by_cached_key(|n| n.to_lowercase());
     Some(gallery_lines(models, notes, pictures).json(root))
 }
 

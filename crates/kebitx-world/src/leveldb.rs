@@ -10,11 +10,13 @@
 //! does not use, is counted as unreadable. Each block's checksum is verified.
 
 use kebitx_core::codec::crc32c;
-use kebitx_core::codec::inflate::{inflate, zlib_decompress};
+use kebitx_core::codec::inflate::{inflate_in, zlib_decompress};
+use kebitx_core::hash::QuickSet;
 use kebitx_core::par::{par_map, threads};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::{Range, RangeInclusive};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// More than any block or file of a real world: past this it is damage or an attack.
 const MAX_BLOCK: usize = 64 << 20;
@@ -317,7 +319,9 @@ impl Db {
         if !step(0, total) {
             return false;
         }
-        let mut seen: HashSet<Vec<u8>> = HashSet::new();
+        let mut seen = Seen::default();
+        // the memory of each group's blocks, given back once it is gone through, for the next
+        let mut spare: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
         // the logs: the last write of each key, deletions included
         let mut written: BTreeMap<Vec<u8>, Option<Vec<u8>>> = BTreeMap::new();
         for log in &self.logs {
@@ -334,7 +338,7 @@ impl Db {
                 live.push(&key, live.blocks.len(), 0..value.len());
                 live.blocks.push(value);
             }
-            seen.insert(key);
+            seen.first(&key);
         }
         if !live.entries.is_empty() {
             visit(&live);
@@ -369,7 +373,10 @@ impl Db {
             let few: Vec<&[Job]> = jobs.chunks(8).collect();
             let blocks = par_map(&few, |jobs| {
                 jobs.iter()
-                    .map(|(file, (offset, size))| read_block(file, *offset, *size))
+                    .map(|(file, (offset, size))| {
+                        let room = spare.lock().ok().and_then(|mut s| s.pop());
+                        read_block(file, *offset, *size, room.unwrap_or_default())
+                    })
                     .collect::<Vec<_>>()
             });
             self.damage.tables += files.iter().filter(|f| f.is_none()).count();
@@ -387,12 +394,9 @@ impl Db {
                     };
                     let (key, tag) = internal.split_at(split);
                     // in a table a key's newest version comes first, and newer tables came
-                    // before this one: only the first time counts
-                    if is_one(key) && !seen.contains(key) {
-                        seen.insert(key.to_vec());
-                        if tag[0] == 1 {
-                            live.push(key, number, value);
-                        }
+                    // before this one: only the first time counts, a deletion as well
+                    if is_one(key) && seen.first(key) && tag[0] == 1 {
+                        live.push(key, number, value);
                     }
                 });
                 if walked.is_none() {
@@ -401,6 +405,9 @@ impl Db {
                 live.blocks.push(block);
             }
             visit(&live);
+            if let Ok(spare) = spare.get_mut() {
+                spare.extend(live.blocks);
+            }
             if wanted < group.len() {
                 return false;
             }
@@ -449,7 +456,7 @@ impl Index {
         if offset.checked_add(whole)? > size {
             return None;
         }
-        let index = read_block(&read_piece(path, offset, whole)?, 0, length)?;
+        let index = read_block(&read_piece(path, offset, whole)?, 0, length, Vec::new())?;
         let mut blocks: Vec<Handle> = Vec::new();
         let read = block_entries(&index, &mut |key, value| {
             let value = &index[value];
@@ -578,7 +585,8 @@ fn apply_batch(batch: &[u8], written: &mut BTreeMap<Vec<u8>, Option<Vec<u8>>>) -
 // ------------------------------------------------------------------ tables
 
 /// A block's bytes, once its checksum holds and it is uncompressed.
-fn read_block(file: &[u8], offset: u64, size: u64) -> Option<Vec<u8>> {
+/// A block, uncompressed, in `room`'s memory if it has any.
+fn read_block(file: &[u8], offset: u64, size: u64, mut room: Vec<u8>) -> Option<Vec<u8>> {
     let start = usize::try_from(offset).ok()?;
     let size = usize::try_from(size).ok()?;
     let end = start.checked_add(size)?;
@@ -589,10 +597,37 @@ fn read_block(file: &[u8], offset: u64, size: u64) -> Option<Vec<u8>> {
         return None;
     }
     match trailer[0] {
-        0 => Some(body.to_vec()),
+        0 => {
+            room.clear();
+            room.extend_from_slice(body);
+            Some(room)
+        }
         2 => zlib_decompress(body, MAX_BLOCK).ok(),
-        4 => inflate(body, MAX_BLOCK).ok().map(|(bytes, _)| bytes),
+        4 => inflate_in(body, MAX_BLOCK, room)
+            .ok()
+            .map(|(bytes, _)| bytes),
         _ => None,
+    }
+}
+
+/// The keys already met, so that only the newest version of each counts. Most are a chunk's, of 9
+/// to 14 bytes: those are kept as one number, with no memory of their own, and hashed fast.
+#[derive(Default)]
+struct Seen {
+    short: QuickSet<u128>,
+    long: HashSet<Box<[u8]>>,
+}
+
+impl Seen {
+    /// Whether the key is met for the first time; from now on it is not.
+    fn first(&mut self, key: &[u8]) -> bool {
+        if key.len() < 16 {
+            let mut number = [0u8; 16];
+            number[..key.len()].copy_from_slice(key);
+            number[15] = key.len() as u8;
+            return self.short.insert(u128::from_le_bytes(number));
+        }
+        !self.long.contains(key) && self.long.insert(key.into())
     }
 }
 
@@ -893,7 +928,7 @@ pub(crate) mod tests {
                         let Some(piece) = read_piece(&path, block.offset, whole) else {
                             continue;
                         };
-                        if let Some(block) = read_block(&piece, 0, block.size) {
+                        if let Some(block) = read_block(&piece, 0, block.size, Vec::new()) {
                             let _ = block_entries(&block, &mut |_, _| {});
                         }
                     }

@@ -689,12 +689,12 @@ impl RecipeRefs {
 /// chain cannot be read.
 pub fn tag_items(
     tag: &str,
-    pack: &std::path::Path,
+    pack: &crate::input::Input,
     jar: Option<&crate::java::JavaJar>,
 ) -> Option<BTreeSet<String>> {
     fn walk(
         tag: &str,
-        pack: &std::path::Path,
+        pack: &crate::input::Input,
         jar: Option<&crate::java::JavaJar>,
         depth: usize,
         out: &mut BTreeSet<String>,
@@ -706,7 +706,7 @@ pub fn tag_items(
         let mut text = None;
         for folder in ["item", "items"] {
             let p = format!("data/{ns}/tags/{folder}/{name}.json");
-            if let Ok(b) = std::fs::read(pack.join(&p)) {
+            if let Some(b) = pack.read(&p) {
                 text = Some(b);
                 break;
             }

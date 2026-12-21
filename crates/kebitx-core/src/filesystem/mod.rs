@@ -142,6 +142,18 @@ fn collect_json(dir: &Path) -> Vec<PathBuf> {
 
 /// Recursively visit every file under `dir`, calling `f` on each. Missing dir => no-op.
 fn walk(dir: &Path, f: &mut dyn FnMut(&Path)) {
+    let listed = crate::snapshot::listing(dir, || {
+        let mut found = Vec::new();
+        walk_disk(dir, &mut |p| found.push(p.to_path_buf()));
+        found
+    });
+    match listed {
+        Some(files) => files.iter().for_each(|p| f(p)),
+        None => walk_disk(dir, f),
+    }
+}
+
+fn walk_disk(dir: &Path, f: &mut dyn FnMut(&Path)) {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return,
@@ -157,7 +169,7 @@ fn walk(dir: &Path, f: &mut dyn FnMut(&Path)) {
             Err(_) => path.is_dir(),
         };
         if is_dir {
-            walk(&path, f);
+            walk_disk(&path, f);
         } else {
             f(&path);
         }

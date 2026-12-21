@@ -16,8 +16,8 @@ fn stages() {
     };
     let t = Instant::now();
     let input = input::open(std::path::Path::new(&pack)).unwrap();
-    eprintln!("  open (extract): {:?}", t.elapsed());
-    let root = input.root.clone();
+    eprintln!("  open: {:?}", t.elapsed());
+    let root = &input;
 
     let t = Instant::now();
     let java = JavaAssets::discover().unwrap();
@@ -50,14 +50,14 @@ fn stages() {
     eprintln!("  catalog: {:?}", t.elapsed());
 
     let t = Instant::now();
-    let sources = Sources::discover_for(Some(&root), None);
+    let sources = Sources::discover_for(Some(root), None);
     eprintln!(
         "  Sources::discover_for (all of the above that the pack needs): {:?}",
         t.elapsed()
     );
 
     let t = Instant::now();
-    let r = inspect(&root, sources.refs(&catalog));
+    let r = inspect(root, sources.refs(&catalog));
     eprintln!(
         "  inspect ({} files): {:?}",
         r.images.len() + r.texts.len(),
@@ -68,7 +68,7 @@ fn stages() {
 /// Writes every 8-bit PNG of the game as its filtered rows (after inflating)
 /// to `KEBITX_UNFILTER_CORPUS`: `count`, then per image `width`, `height`,
 /// `bpp` (u32 little-endian) and `(stride + 1) * height` bytes. The same
-/// input for unfiltering in Rust and in Zig (`native/zig/bench-unfilter`).
+/// input for unfiltering, each way it was written (`unfilter_corpus` below).
 #[test]
 #[ignore]
 fn write_unfilter_corpus() {

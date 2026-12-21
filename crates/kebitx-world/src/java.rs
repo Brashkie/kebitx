@@ -16,13 +16,14 @@
 
 use crate::bedrock::{counted_state, Bounds, Dimension, World};
 use crate::biomes::{read_java, Biomes};
+use crate::kept::Kept;
 use kebitx_core::codec::inflate::{gunzip, zlib_decompress};
 use kebitx_core::filesystem::{all_files, read_limited};
 use kebitx_core::nbt::{read_compound_big, Nbt};
-use kebitx_core::nbt_raw::Raw;
+use kebitx_core::nbt_raw::{Raw, LIST, LONGS};
 use kebitx_core::par::{par_map, threads};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -291,48 +292,84 @@ pub fn palette_entry(entry: &Nbt) -> Option<(&str, Option<&Nbt>)> {
     Some((name, props))
 }
 
-/// The blocks of a section's palette and packed indices. `Err` is damage.
+/// `PER` numbers of `BITS` bits from each long, the lowest first: a loop for each width, which the
+/// compiler makes vectors of.
+fn unpack<const BITS: usize, const PER: usize>(longs: &[[u8; 8]], out: &mut [u16]) {
+    let mask = (1u64 << BITS) - 1;
+    let (whole, rest) = out.as_chunks_mut::<PER>();
+    for (to, long) in whole.iter_mut().zip(longs) {
+        let long = u64::from_be_bytes(*long);
+        for (i, to) in to.iter_mut().enumerate() {
+            *to = (long >> (i * BITS) & mask) as u16;
+        }
+    }
+    // the last long of a width that does not divide the section has some to spare
+    if let Some(long) = longs.get(whole.len()) {
+        let long = u64::from_be_bytes(*long);
+        for (i, to) in rest.iter_mut().enumerate() {
+            *to = (long >> (i * BITS) & mask) as u16;
+        }
+    }
+}
+
+/// One more of `key`; a key already there is not made again.
+fn add(map: &mut BTreeMap<String, u64>, key: &str, n: u64) {
+    match map.get_mut(key) {
+        Some(count) => *count += n,
+        None => {
+            map.insert(key.to_string(), n);
+        }
+    }
+}
+
+/// The blocks of a section's palette and packed indices, as they lie in the chunk. `Err` is damage.
 fn count_section(
-    palette: &[Nbt],
-    data: Option<&Nbt>,
+    palette: Option<Raw>,
+    data: Option<Raw>,
     data_version: i64,
     blocks: &mut BTreeMap<String, u64>,
     block_states: &mut BTreeMap<String, u64>,
 ) -> Result<(), ()> {
-    let names: Vec<(&str, Option<&Nbt>)> = palette
-        .iter()
-        .map(|entry| palette_entry(entry).ok_or(()))
-        .collect::<Result<_, _>>()?;
-    let states = |i: usize| counted_state(names[i].0, names[i].1);
-    if names.is_empty() {
+    // each entry as its state, read once for the whole world
+    let mut states: Vec<Arc<str>> = Vec::new();
+    let mut whole = true;
+    if let Some(palette) = palette.filter(|p| p.tag == LIST) {
+        palette.items(|entry| match block_text(&entry) {
+            Some(text) => states.push(text),
+            None => whole = false,
+        });
+    }
+    if !whole || states.is_empty() {
         return Err(());
     }
-    let longs: &[i64] = match data {
-        Some(Nbt::LongArray(longs)) => longs,
+    let name = |i: usize| states[i].split('|').next().unwrap_or_default();
+    let longs: &[[u8; 8]] = match data {
+        Some(data) if data.tag == LONGS => data.longs().ok_or(())?,
         // the game itself refuses this: "Missing values for non-zero storage"
         Some(_) => return Err(()),
-        None if names.len() == 1 => {
-            *blocks.entry(names[0].0.to_string()).or_default() += SECTION_BLOCKS as u64;
-            *block_states.entry(states(0)).or_default() += SECTION_BLOCKS as u64;
+        None if states.len() == 1 => {
+            add(blocks, name(0), SECTION_BLOCKS as u64);
+            add(block_states, &states[0], SECTION_BLOCKS as u64);
             return Ok(());
         }
         None => return Err(()),
     };
+    let long = |i: usize| u64::from_be_bytes(longs[i]);
     // never fewer than 4 bits an index, whatever the palette
-    let bits = (usize::BITS - (names.len() - 1).leading_zeros()).max(4) as usize;
+    let bits = (usize::BITS - (states.len() - 1).leading_zeros()).max(4) as usize;
     if bits > 16 {
         return Err(());
     }
     let mask = (1u64 << bits) - 1;
-    let mut counts = vec![0u64; names.len()];
+    let mut counts = vec![0u64; states.len()];
     if data_version >= FIRST_UNCROSSED {
         let per_long = 64 / bits;
         if longs.len() != SECTION_BLOCKS.div_ceil(per_long) {
             return Err(());
         }
         let mut left = SECTION_BLOCKS;
-        for &long in longs {
-            let mut word = long as u64;
+        for i in 0..longs.len() {
+            let mut word = long(i);
             for _ in 0..per_long.min(left) {
                 *counts.get_mut((word & mask) as usize).ok_or(())? += 1;
                 word >>= bits;
@@ -347,17 +384,17 @@ fn count_section(
         for block in 0..SECTION_BLOCKS {
             let bit = block * bits;
             let (word, shift) = (bit / 64, bit % 64);
-            let mut value = (longs[word] as u64) >> shift;
+            let mut value = long(word) >> shift;
             if shift + bits > 64 {
-                value |= (*longs.get(word + 1).ok_or(())? as u64) << (64 - shift);
+                value |= long(word + 1) << (64 - shift);
             }
             *counts.get_mut((value & mask) as usize).ok_or(())? += 1;
         }
     }
     for (i, count) in counts.into_iter().enumerate() {
         if count > 0 {
-            *blocks.entry(names[i].0.to_string()).or_default() += count;
-            *block_states.entry(states(i)).or_default() += count;
+            add(blocks, name(i), count);
+            add(block_states, &states[i], count);
         }
     }
     Ok(())
@@ -379,26 +416,37 @@ struct Part {
     unreadable: u64,
 }
 
-fn tally(items: &[Nbt], key: &str, map: &mut BTreeMap<String, u64>) {
-    for item in items {
-        *map.entry(text(item, key).unwrap_or("?").to_string())
-            .or_default() += 1;
+/// How many of each `key` the items of a list have.
+fn tally(items: Option<Raw>, key: &str, map: &mut BTreeMap<String, u64>) {
+    if let Some(items) = items.filter(|i| i.tag == LIST) {
+        items.items(|item| add(map, item.get(key).and_then(|v| v.text()).unwrap_or("?"), 1));
     }
+}
+
+/// A chunk's root, looked at where it lies; `None` if it is damaged anywhere, as reading it whole
+/// would say.
+fn whole_root(bytes: &[u8]) -> Option<Raw<'_>> {
+    let root = Raw::root(bytes)?;
+    root.bytes()?;
+    Some(root)
 }
 
 fn read_terrain_chunk(part: &mut Part, index: usize, region: Option<(i32, i32)>, bytes: &[u8]) {
     part.terrain_bytes += bytes.len() as u64;
-    let Ok((root, _)) = read_compound_big(bytes) else {
+    let Some(root) = whole_root(bytes) else {
         part.unreadable += 1;
         return;
     };
-    let data_version = root.get("DataVersion").and_then(Nbt::as_i64).unwrap_or(0);
+    let data_version = root
+        .get("DataVersion")
+        .and_then(|v| v.number())
+        .unwrap_or(0);
     // before 1.18 everything hangs from `Level`, under other names
-    let chunk = root.get("Level").unwrap_or(&root);
+    let chunk = root.get("Level").unwrap_or(root);
     let position = |key: &str, from_index: Option<i32>| {
         chunk
             .get(key)
-            .and_then(Nbt::as_i64)
+            .and_then(|v| v.number())
             .map(|v| v as i32)
             .or(from_index)
     };
@@ -422,51 +470,54 @@ fn read_terrain_chunk(part: &mut Part, index: usize, region: Option<(i32, i32)>,
     }
     part.dimension.chunks += 1;
     let modern = chunk.get("sections").is_some();
-    let sections = list(chunk, if modern { "sections" } else { "Sections" });
-    for section in sections {
-        let (palette, data) = if modern {
-            let Some(states) = section.get("block_states") else {
-                continue; // only light: no blocks saved here
+    let sections = chunk
+        .get(if modern { "sections" } else { "Sections" })
+        .filter(|s| s.tag == LIST);
+    if let Some(sections) = sections {
+        sections.items(|section| {
+            let (palette, data) = if modern {
+                let Some(states) = section.get("block_states") else {
+                    return; // only light: no blocks saved here
+                };
+                (states.get("palette"), states.get("data"))
+            } else if section.get("Palette").is_some() {
+                (section.get("Palette"), section.get("BlockStates"))
+            } else if section.get("Blocks").is_some() {
+                part.dimension.subchunks += 1;
+                part.old_sections += 1;
+                return;
+            } else {
+                return;
             };
-            (list(states, "palette"), states.get("data"))
-        } else if section.get("Palette").is_some() {
-            (list(section, "Palette"), section.get("BlockStates"))
-        } else if section.get("Blocks").is_some() {
             part.dimension.subchunks += 1;
-            part.old_sections += 1;
-            continue;
-        } else {
-            continue;
-        };
-        part.dimension.subchunks += 1;
-        if count_section(
-            palette,
-            data,
-            data_version,
-            &mut part.blocks,
-            &mut part.block_states,
-        )
-        .is_err()
-        {
-            part.unreadable += 1;
-        }
+            let counted = count_section(
+                palette,
+                data,
+                data_version,
+                &mut part.blocks,
+                &mut part.block_states,
+            );
+            if counted.is_err() {
+                part.unreadable += 1;
+            }
+        });
     }
     let block_entities = if modern {
         "block_entities"
     } else {
         "TileEntities"
     };
-    tally(list(chunk, block_entities), "id", &mut part.block_entities);
+    tally(chunk.get(block_entities), "id", &mut part.block_entities);
     // inside the chunk until 1.17; after that, in their own files
-    tally(list(chunk, "Entities"), "id", &mut part.entities);
-    tally(list(chunk, "entities"), "id", &mut part.entities);
+    tally(chunk.get("Entities"), "id", &mut part.entities);
+    tally(chunk.get("entities"), "id", &mut part.entities);
 }
 
 fn read_entity_chunk(part: &mut Part, bytes: &[u8]) {
     part.entity_bytes += bytes.len() as u64;
-    match read_compound_big(bytes) {
-        Ok((root, _)) => tally(list(&root, "Entities"), "id", &mut part.entities),
-        Err(_) => part.unreadable += 1,
+    match whole_root(bytes) {
+        Some(root) => tally(root.get("Entities"), "id", &mut part.entities),
+        None => part.unreadable += 1,
     }
 }
 
@@ -546,7 +597,8 @@ pub fn inspect(
             });
         }
     }
-    let batch = (threads() * 2).max(1);
+    // many files to a group: a few large ones held the cores back at the end of each
+    let batch = (threads() * 8).max(1);
     let total = jobs.chunks(batch).count().max(1);
     for (i, group) in jobs.chunks(batch).enumerate() {
         if !step(i, total) {
@@ -635,16 +687,24 @@ impl<'a> Section<'a> {
             return true;
         }
         out.resize(SECTION_BLOCKS, 0);
-        let (per_long, mask) = (64 / self.bits, (1u64 << self.bits) - 1);
-        let mut highest = 0;
-        for (some, long) in out.chunks_mut(per_long).zip(self.data) {
-            let mut long = u64::from_be_bytes(*long);
-            for to in some {
-                *to = (long & mask) as u16;
-                highest = highest.max(*to);
-                long >>= self.bits;
+        match self.bits {
+            4 => unpack::<4, 16>(self.data, out),
+            5 => unpack::<5, 12>(self.data, out),
+            6 => unpack::<6, 10>(self.data, out),
+            7 => unpack::<7, 9>(self.data, out),
+            8 => unpack::<8, 8>(self.data, out),
+            _ => {
+                let (per_long, mask) = (64 / self.bits, (1u64 << self.bits) - 1);
+                for (some, long) in out.chunks_mut(per_long).zip(self.data) {
+                    let mut long = u64::from_be_bytes(*long);
+                    for to in some {
+                        *to = (long & mask) as u16;
+                        long >>= self.bits;
+                    }
+                }
             }
         }
+        let highest = out.iter().fold(0, |most, index| most.max(*index));
         usize::from(highest) < self.palette.len()
     }
 
@@ -663,28 +723,20 @@ impl<'a> Section<'a> {
 /// More than a world has, and no more than this is kept.
 const MOST_KEPT: usize = 1 << 15;
 
-thread_local! {
-    /// The blocks this thread has read in palettes, by their very bytes and their kind: a world
-    /// has some thousands of them, millions of times.
-    static READ: RefCell<HashMap<Box<[u8]>, Arc<str>>> = RefCell::default();
-}
+/// The blocks read in palettes, by their very bytes.
+static READ: Kept<Arc<str>> = Kept::new(MOST_KEPT);
 
 /// A palette's block and its states, as text: the same one read again on the same thread is the
 /// same text, not only an equal one.
 fn block_text(entry: &Raw) -> Option<Arc<str>> {
     let bytes = entry.bytes()?;
-    if let Some(text) = READ.with_borrow(|read| read.get(bytes).cloned()) {
+    if let Some(text) = READ.get(bytes) {
         return Some(text);
     }
     let nbt = entry.value()?;
     let (name, props) = palette_entry(&nbt)?;
     let text: Arc<str> = counted_state(name, props).into();
-    READ.with_borrow_mut(|read| {
-        if read.len() >= MOST_KEPT {
-            read.clear();
-        }
-        read.insert(bytes.into(), text.clone());
-    });
+    READ.put(bytes, text.clone());
     Some(text)
 }
 
@@ -1319,10 +1371,13 @@ mod tests {
             let index = |b: usize| (b % names) as u64;
             for (crossing, version) in [(false, 5023), (true, 1976)] {
                 let data = packed(names, crossing, index);
+                let states = obj(vec![("palette", Nbt::List(list_of(&refs))), ("data", data)]);
+                let bytes = kebitx_core::nbt::write_compound_big(&states);
+                let states = Raw::root(&bytes).unwrap();
                 let mut blocks = BTreeMap::new();
                 count_section(
-                    list_of(&refs).as_slice(),
-                    Some(&data),
+                    states.get("palette"),
+                    states.get("data"),
                     version,
                     &mut blocks,
                     &mut BTreeMap::new(),
@@ -1336,6 +1391,19 @@ mod tests {
             }
         }
     }
+    /// A section of this palette and no data, counted as a chunk's bytes are.
+    fn count_palette(
+        palette: &[Nbt],
+        version: i64,
+        blocks: &mut BTreeMap<String, u64>,
+        states: &mut BTreeMap<String, u64>,
+    ) -> Result<(), ()> {
+        let section = obj(vec![("palette", Nbt::List(palette.to_vec()))]);
+        let bytes = kebitx_core::nbt::write_compound_big(&section);
+        let palette = Raw::root(&bytes).unwrap().get("palette");
+        count_section(palette, None, version, blocks, states)
+    }
+
     fn list_of(names: &[&str]) -> Vec<Nbt> {
         names.iter().map(|n| obj(vec![("Name", s(n))])).collect()
     }
@@ -1503,7 +1571,7 @@ mod tests {
         for (id, prop) in [("Name", "Properties"), ("id", "properties")] {
             let (mut blocks, mut states) = (BTreeMap::new(), BTreeMap::new());
             let palette = [of(id, "minecraft:oak_log", prop)];
-            count_section(&palette, None, 4000, &mut blocks, &mut states).unwrap();
+            count_palette(&palette, 4000, &mut blocks, &mut states).unwrap();
             assert_eq!(blocks["minecraft:oak_log"], 4096);
             assert_eq!(states["minecraft:oak_log|axis=y"], 4096, "{id}");
         }
@@ -1512,13 +1580,13 @@ mod tests {
         let wrapped = Nbt::Compound(BTreeMap::from([(String::new(), plain.clone())]));
         for palette in [[plain], [wrapped]] {
             let (mut blocks, mut states) = (BTreeMap::new(), BTreeMap::new());
-            count_section(&palette, None, 5023, &mut blocks, &mut states).unwrap();
+            count_palette(&palette, 5023, &mut blocks, &mut states).unwrap();
             assert_eq!(states["minecraft:stone|"], 4096);
         }
         // anything else is still damage, and not an empty section
         let palette = [of("other", "minecraft:oak_log", "x")];
         let (mut blocks, mut states) = (BTreeMap::new(), BTreeMap::new());
-        assert!(count_section(&palette, None, 4000, &mut blocks, &mut states).is_err());
+        assert!(count_palette(&palette, 4000, &mut blocks, &mut states).is_err());
     }
 
     /// The game's own structures: real compressed big-endian NBT, with palettes,

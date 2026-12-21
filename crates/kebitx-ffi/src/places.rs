@@ -122,7 +122,7 @@ pub fn find(bedrock: &[PathBuf], java: &[PathBuf]) -> Vec<Place> {
     let mut seen = HashSet::new();
     let mut add = |out: &mut Vec<Place>, mut found: Vec<Place>| {
         found.retain(|p| seen.insert(p.path.clone()));
-        found.sort_by_key(|p| (std::cmp::Reverse(p.saved), p.name.to_lowercase()));
+        found.sort_by_cached_key(|p| (std::cmp::Reverse(p.saved), p.name.to_lowercase()));
         out.append(&mut found);
     };
 

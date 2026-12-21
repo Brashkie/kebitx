@@ -1,31 +1,8 @@
 //! kebitx-native: the C ABI of kebitx's native kernel, built by Zig as a static
 //! library for the target Cargo builds for. Rust's `kebitx-native` crate is the
-//! only caller.
-const unfilter = @import("unfilter.zig");
-
-/// PNG unfiltering. Returns 0, 1 for a filter byte above 4, 2 for sizes that
-/// do not match (`raw_len != (stride + 1) * height`, `out_len != stride * height`).
-export fn kebitx_native_unfilter(
-    raw: [*]const u8,
-    raw_len: usize,
-    out: [*]u8,
-    out_len: usize,
-    stride: usize,
-    height: usize,
-    bpp: usize,
-) c_int {
-    unfilter.unfilter(raw[0..raw_len], out[0..out_len], stride, height, bpp) catch |e| return switch (e) {
-        error.BadFilter => 1,
-        error.BadSize => 2,
-    };
-    return 0;
-}
+//! only caller. Its kernels are in C (`native/c`), and Zig is their compiler.
 
 /// The ABI version: Rust checks it at start-up.
 export fn kebitx_native_abi() c_uint {
-    return 3;
-}
-
-test {
-    _ = unfilter;
+    return 5;
 }

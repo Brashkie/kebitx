@@ -54,10 +54,26 @@ pub fn size_of_bytes(b: &[u8], is_tga: bool) -> Option<(u32, u32)> {
 
 /// Format (by content) and size.
 pub fn probe(path: &Path) -> Option<ImageInfo> {
+    // what an analysis reads anyway, once: the antivirus scans every file opened
+    if crate::snapshot::enabled() {
+        return probe_bytes(path, &crate::snapshot::read(path).ok()?);
+    }
     let mut f = File::open(path).ok()?;
     let mut head = [0u8; 24];
     let n = read_up_to(&mut f, &mut head)?;
-    let head = &head[..n];
+    let mut start = head[..n].to_vec();
+    if start.starts_with(&[0xFF, 0xD8]) {
+        let mut rest = vec![0u8; JPEG_HEAD];
+        let m = read_up_to(&mut f, &mut rest)?;
+        start.extend_from_slice(&rest[..m]);
+    }
+    probe_bytes(path, &start)
+}
+
+/// The same, of a file's bytes read already (`path` says only whether it is a `.tga`): of them, as
+/// much as [`probe`] reads of a file.
+pub fn probe_bytes(path: &Path, bytes: &[u8]) -> Option<ImageInfo> {
+    let head = &bytes[..bytes.len().min(24)];
     if head.starts_with(&PNG_SIGNATURE) {
         let (width, height) = png(head)?;
         return Some(ImageInfo {
@@ -67,11 +83,7 @@ pub fn probe(path: &Path) -> Option<ImageInfo> {
         });
     }
     if head.starts_with(&[0xFF, 0xD8]) {
-        let mut rest = vec![0u8; JPEG_HEAD];
-        let m = read_up_to(&mut f, &mut rest)?;
-        let mut all = head.to_vec();
-        all.extend_from_slice(&rest[..m]);
-        let (width, height) = jpeg(&all)?;
+        let (width, height) = jpeg(&bytes[..bytes.len().min(24 + JPEG_HEAD)])?;
         return Some(ImageInfo {
             format: Format::Jpeg,
             width,

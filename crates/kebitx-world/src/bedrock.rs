@@ -8,11 +8,11 @@
 //! taken for an empty chunk.
 
 use crate::biomes::{read_bedrock, Biomes};
+use crate::kept::Kept;
 use crate::leveldb::{Damage, Db};
 use kebitx_core::filesystem::read_limited;
-use kebitx_core::nbt::{compound_end, parse_level_dat, read_compound, Nbt};
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use kebitx_core::nbt::{compound_end, parse_level_dat, read_compound, write_compound, Nbt};
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -242,16 +242,13 @@ struct PaletteEntry {
 /// More than a world has, and no more than this is kept.
 const MOST_KEPT: usize = 1 << 15;
 
-thread_local! {
-    /// The entries this thread has read, by their very bytes: a world has some thousands of
-    /// them, millions of times.
-    static READ: RefCell<HashMap<Box<[u8]>, Arc<PaletteEntry>>> = RefCell::default();
-}
+/// The entries read, by their very bytes.
+static READ: Kept<Arc<PaletteEntry>> = Kept::new(MOST_KEPT);
 
 /// An entry of a palette at the start of `bytes`, and its size.
 fn palette_entry(bytes: &[u8]) -> Result<(Arc<PaletteEntry>, usize), ()> {
     let raw = compound_end(bytes).map(|end| &bytes[..end]);
-    let there = raw.and_then(|raw| READ.with_borrow(|read| read.get(raw).cloned()));
+    let there = raw.and_then(|raw| READ.get(raw));
     if let (Some(entry), Some(raw)) = (there, raw) {
         return Ok((entry, raw.len()));
     }
@@ -260,12 +257,7 @@ fn palette_entry(bytes: &[u8]) -> Result<(Arc<PaletteEntry>, usize), ()> {
     let text = counted_state(&name, nbt.get("states")).into();
     let entry = Arc::new(PaletteEntry { nbt, name, text });
     if raw.is_some_and(|raw| raw.len() == used) {
-        READ.with_borrow_mut(|read| {
-            if read.len() >= MOST_KEPT {
-                read.clear();
-            }
-            read.insert(bytes[..used].into(), entry.clone());
-        });
+        READ.put(&bytes[..used], entry.clone());
     }
     Ok((entry, used))
 }
@@ -375,8 +367,35 @@ impl<'a> Layer<'a> {
         if self.palette.is_empty() {
             return Ok(counts);
         }
-        for index in self.indices().ok_or(())? {
-            counts[usize::from(index)] += 1;
+        // counted from the words, with no list of where each block is
+        let (words, _) = self.words.as_chunks::<4>();
+        let mut four = [[0u32; 256]; 4];
+        let done = match self.bits {
+            0 => 0,
+            1 => tally::<1, 32>(words, &mut four),
+            2 => tally::<2, 16>(words, &mut four),
+            3 => tally::<3, 10>(words, &mut four),
+            4 => tally::<4, 8>(words, &mut four),
+            5 => tally::<5, 6>(words, &mut four),
+            6 => tally::<6, 5>(words, &mut four),
+            8 => tally::<8, 4>(words, &mut four),
+            _ => {
+                for index in self.indices().ok_or(())? {
+                    counts[usize::from(index)] += 1;
+                }
+                return Ok(counts);
+            }
+        };
+        // what no word says is the first entry, as `indices` has it
+        four[0][0] += (SUBCHUNK_BLOCKS - done) as u32;
+        for entry in 0..256 {
+            let n: u32 = four.iter().map(|f| f[entry]).sum();
+            match counts.get_mut(entry) {
+                Some(count) => *count = u64::from(n),
+                // an index past the palette is damage
+                None if n > 0 => return Err(()),
+                None => {}
+            }
         }
         Ok(counts)
     }
@@ -403,6 +422,33 @@ impl<'a> Layer<'a> {
         let highest = out.iter().fold(0, |most, index| most.max(*index));
         (usize::from(highest) < self.palette.len()).then_some(out)
     }
+}
+
+/// How many blocks have each number, of `PER` numbers of `BITS` bits in each word, and how many
+/// blocks the words said. Each number in turn goes to one of four counts: the same number twice in a
+/// row would otherwise wait for its own count to be written.
+fn tally<const BITS: usize, const PER: usize>(
+    words: &[[u8; 4]],
+    four: &mut [[u32; 256]; 4],
+) -> usize {
+    let mask = (1u32 << BITS) - 1;
+    let whole = (SUBCHUNK_BLOCKS / PER).min(words.len());
+    for word in &words[..whole] {
+        let word = u32::from_le_bytes(*word);
+        for i in 0..PER {
+            four[i % 4][(word >> (i * BITS) & mask) as usize] += 1;
+        }
+    }
+    let mut done = whole * PER;
+    // the last word of a width that does not divide the part has some to spare
+    if let Some(word) = words.get(whole).filter(|_| done < SUBCHUNK_BLOCKS) {
+        let word = u32::from_le_bytes(*word);
+        for i in 0..SUBCHUNK_BLOCKS - done {
+            four[i % 4][(word >> (i * BITS) & mask) as usize] += 1;
+        }
+        done = SUBCHUNK_BLOCKS;
+    }
+    done
 }
 
 /// `PER` numbers of `BITS` bits from each word, the lowest first. A loop for each width, where the
@@ -435,14 +481,37 @@ pub fn encode_part(y: i8, palette: &[Nbt], indices: &[u16]) -> Vec<u8> {
 /// The same with more layers: the second holds what is inside the blocks of the first, the
 /// water of a waterlogged one.
 pub fn encode_layers(y: i8, layers: &[(&[Nbt], &[u16])]) -> Vec<u8> {
-    let mut out = vec![9, layers.len() as u8, y as u8];
+    let written: Vec<Vec<Vec<u8>>> = layers
+        .iter()
+        .map(|(palette, _)| palette.iter().map(write_compound).collect())
+        .collect();
+    let entries: Vec<Vec<&[u8]>> = written
+        .iter()
+        .map(|palette| palette.iter().map(Vec::as_slice).collect())
+        .collect();
+    let layers: Vec<(&[&[u8]], &[u16])> = entries
+        .iter()
+        .zip(layers)
+        .map(|(palette, (_, indices))| (palette.as_slice(), *indices))
+        .collect();
+    encode_written_layers(y, &layers)
+}
+
+/// The same, of palettes whose entries are written already, each as [`write_compound`] writes it:
+/// what writes many parts of the same states writes each state once.
+pub fn encode_written_layers(y: i8, layers: &[(&[&[u8]], &[u16])]) -> Vec<u8> {
+    let size = layers.iter().map(|(palette, _)| {
+        1 + SUBCHUNK_BLOCKS / 2 * 4 + 4 + palette.iter().map(|e| e.len()).sum::<usize>()
+    });
+    let mut out = Vec::with_capacity(3 + size.sum::<usize>());
+    out.extend_from_slice(&[9, layers.len() as u8, y as u8]);
     for (palette, indices) in layers {
         encode_layer(&mut out, palette, indices);
     }
     out
 }
 
-fn encode_layer(out: &mut Vec<u8>, palette: &[Nbt], indices: &[u16]) {
+fn encode_layer(out: &mut Vec<u8>, palette: &[&[u8]], indices: &[u16]) {
     let needed = usize::BITS - palette.len().saturating_sub(1).leading_zeros();
     // the sizes the game reads, and nothing between them
     let bits = [0, 1, 2, 3, 4, 5, 6, 8, 16]
@@ -452,16 +521,39 @@ fn encode_layer(out: &mut Vec<u8>, palette: &[Nbt], indices: &[u16]) {
     out.push((bits << 1) as u8);
     if let Some(per_word) = 32usize.checked_div(bits) {
         let end = out.len() + SUBCHUNK_BLOCKS.div_ceil(per_word) * 4;
-        for some in indices[..indices.len().min(SUBCHUNK_BLOCKS)].chunks(per_word) {
-            let last_first = some.iter().rev();
-            let word = last_first.fold(0u32, |w, i| w << bits | u32::from(*i));
-            out.extend_from_slice(&word.to_le_bytes());
+        let indices = &indices[..indices.len().min(SUBCHUNK_BLOCKS)];
+        match bits {
+            1 => pack::<1, 32>(out, indices),
+            2 => pack::<2, 16>(out, indices),
+            3 => pack::<3, 10>(out, indices),
+            4 => pack::<4, 8>(out, indices),
+            5 => pack::<5, 6>(out, indices),
+            6 => pack::<6, 5>(out, indices),
+            8 => pack::<8, 4>(out, indices),
+            _ => pack::<16, 2>(out, indices),
         }
         out.resize(end, 0);
     }
     out.extend_from_slice(&(palette.len() as i32).to_le_bytes());
     for entry in palette {
-        out.extend(kebitx_core::nbt::write_compound(entry));
+        out.extend_from_slice(entry);
+    }
+}
+
+/// Indices of `BITS` each, `PER` to a word and the first lowest, as a loop of its own for each width:
+/// the compiler then knows how many go in a word.
+fn pack<const BITS: u32, const PER: usize>(out: &mut Vec<u8>, indices: &[u16]) {
+    let word = |some: &[u16]| {
+        some.iter()
+            .rev()
+            .fold(0u32, |w, i| w << BITS | u32::from(*i))
+    };
+    let (whole, rest) = indices.as_chunks::<PER>();
+    for some in whole {
+        out.extend_from_slice(&word(some).to_le_bytes());
+    }
+    if !rest.is_empty() {
+        out.extend_from_slice(&word(rest).to_le_bytes());
     }
 }
 

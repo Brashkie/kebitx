@@ -279,13 +279,34 @@ const DIST_EXTRA: [u8; 30] = [
 /// Raw DEFLATE data -> bytes, at most `limit` of them. Returns the output and
 /// how many input bytes the stream used.
 pub fn inflate(data: &[u8], limit: usize) -> Result<(Vec<u8>, usize), InflateError> {
-    decode_stream::<true>(data, limit)
+    let buf = OUTPUT.with_borrow_mut(std::mem::take);
+    let (buf, at, used) = decode_stream::<true>(data, limit, buf)?;
+    let result = buf[..at].to_vec();
+    if buf.len() <= KEPT {
+        OUTPUT.set(buf);
+    }
+    Ok((result, used))
+}
+
+/// The same, written in `into`, whose memory is used again (what it has is not kept): what reads
+/// many streams one after another gives back each output when it is done with it, and nothing is
+/// asked of the system for the next.
+pub fn inflate_in(
+    data: &[u8],
+    limit: usize,
+    into: Vec<u8>,
+) -> Result<(Vec<u8>, usize), InflateError> {
+    let (mut buf, at, used) = decode_stream::<true>(data, limit, into)?;
+    buf.truncate(at);
+    Ok((buf, used))
 }
 
 /// The same decoder, one symbol at a time with every check: what the fast
 /// loop must always agree with. The tests compare them.
 pub fn inflate_careful(data: &[u8], limit: usize) -> Result<(Vec<u8>, usize), InflateError> {
-    decode_stream::<false>(data, limit)
+    let (mut buf, at, used) = decode_stream::<false>(data, limit, Vec::new())?;
+    buf.truncate(at);
+    Ok((buf, used))
 }
 
 /// Room after the output's end: three literals, a longest match, and what a
@@ -311,25 +332,34 @@ impl Output {
     }
 }
 
+/// An output kept for the next stream up to this size: more is given back.
+const KEPT: usize = 4 << 20;
+
 thread_local! {
     /// The tables of a stream: they hold nothing between calls, and are 10 KB.
     static TABLES: std::cell::RefCell<Box<(LitTable, DistTable)>> =
         std::cell::RefCell::new(Box::new((LitTable::empty(), DistTable::empty())));
+    /// Where the last stream was written, for the next: an output grown as it is decoded is
+    /// copied each time it grows, and on many cores at once that cost more than decoding. What
+    /// [`inflate`] gives is a copy of the size it came to.
+    static OUTPUT: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// The stream written in `buf`, whose bytes are written over: it, how much of it is the output, and
+/// how many bytes of `data` the stream used.
 fn decode_stream<const FAST: bool>(
     data: &[u8],
     limit: usize,
-) -> Result<(Vec<u8>, usize), InflateError> {
+    mut buf: Vec<u8>,
+) -> Result<(Vec<u8>, usize, usize), InflateError> {
     let mut bits = Bits::new(data);
     // room for typical ratios up front; a claim beyond the limit is never
     // reserved (a hostile stream cannot make this allocate more)
     let start = limit.min(data.len().saturating_mul(4) + 1024) + SLACK;
-    let mut out = Output {
-        buf: vec![0; start],
-        at: 0,
-        limit,
-    };
+    // what it has room for is used, and only what is past what it held is made zero
+    let room = buf.capacity().max(start);
+    buf.resize(room, 0);
+    let mut out = Output { buf, at: 0, limit };
     TABLES.with(|tables| {
         let mut tables = tables.borrow_mut();
         let (lit, dist) = &mut **tables;
@@ -355,10 +385,7 @@ fn decode_stream<const FAST: bool>(
     })?;
     // bytes consumed: whole bytes read, minus the ones still in the buffer
     let used = bits.pos - (bits.count / 8) as usize;
-    let at = out.at;
-    let mut result = out.buf;
-    result.truncate(at);
-    Ok((result, used))
+    Ok((out.buf, out.at, used))
 }
 
 fn stored(bits: &mut Bits, out: &mut Output) -> Result<(), InflateError> {

@@ -22,6 +22,7 @@ pub mod filesystem;
 pub mod findings;
 pub mod graph;
 pub mod graphics;
+pub mod hash;
 pub mod i18n;
 pub mod image;
 pub mod java_model;

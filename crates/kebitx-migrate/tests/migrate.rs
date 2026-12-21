@@ -4,7 +4,7 @@
 
 use kebitx_core::json::{self, Json};
 use kebitx_core::vanilla::VanillaCatalog;
-use kebitx_migrate::{convert, inspect, MigrationReport, References, Verdict};
+use kebitx_migrate::{convert, input, inspect, MigrationReport, References, Verdict};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -172,7 +172,7 @@ fn verdict<'a>(r: &'a MigrationReport, java: &str) -> (Verdict, Option<&'a str>,
 fn every_rule_gives_its_verdict() {
     let (_s, java, catalog) = setup("rules");
     let js = java_sounds();
-    let r = inspect(&java, with_sounds(&catalog, &js));
+    let r = inspect(&input::open(&java).unwrap(), with_sounds(&catalog, &js));
     assert!(r.is_java_pack);
     assert_eq!(r.description, "Test pack");
     assert_eq!(r.pack_format, Some(69));
@@ -233,7 +233,10 @@ fn every_rule_gives_its_verdict() {
 #[test]
 fn an_animation_becomes_the_same_flipbook_tick_for_tick() {
     let (_s, java, catalog) = setup("flipbook");
-    let r = inspect(&java, References::catalog_only(&catalog));
+    let r = inspect(
+        &input::open(&java).unwrap(),
+        References::catalog_only(&catalog),
+    );
     assert_eq!(r.flipbooks.len(), 1);
     let fb = &r.flipbooks[0];
     assert_eq!(
@@ -260,7 +263,7 @@ fn an_animation_becomes_the_same_flipbook_tick_for_tick() {
 fn sound_events_map_only_by_identical_files() {
     let (_s, java, catalog) = setup("sounds");
     let js = java_sounds();
-    let r = inspect(&java, with_sounds(&catalog, &js));
+    let r = inspect(&input::open(&java).unwrap(), with_sounds(&catalog, &js));
     let ev = |name: &str| r.sound_events.iter().find(|e| e.java == name).unwrap();
     assert_eq!(
         (
@@ -309,7 +312,10 @@ fn sound_events_map_only_by_identical_files() {
     );
 
     // without the Java game's sounds.json, no event can be proven
-    let blind = inspect(&java, References::catalog_only(&catalog));
+    let blind = inspect(
+        &input::open(&java).unwrap(),
+        References::catalog_only(&catalog),
+    );
     assert!(blind
         .sound_events
         .iter()
@@ -321,9 +327,9 @@ fn sound_events_map_only_by_identical_files() {
 fn converting_writes_only_what_converts_and_never_into_a_used_folder() {
     let (s, java, catalog) = setup("convert");
     let js = java_sounds();
-    let r = inspect(&java, with_sounds(&catalog, &js));
+    let r = inspect(&input::open(&java).unwrap(), with_sounds(&catalog, &js));
     let out = s.0.join("out");
-    let c = convert(&java, &r, &out).expect("converts");
+    let c = convert(&input::open(&java).unwrap(), &r, &out).expect("converts");
 
     let mut written: Vec<String> = kebitx_core::filesystem::all_files(&out)
         .iter()
@@ -367,14 +373,14 @@ fn converting_writes_only_what_converts_and_never_into_a_used_folder() {
 
     // the same pack converted again: the same manifest, so the game sees an update
     let again = s.0.join("again");
-    convert(&java, &r, &again).unwrap();
+    convert(&input::open(&java).unwrap(), &r, &again).unwrap();
     assert_eq!(
         fs::read_to_string(again.join("manifest.json")).unwrap(),
         manifest
     );
 
     // a folder with something in it is refused, and left as it was
-    assert!(convert(&java, &r, &out).is_err());
+    assert!(convert(&input::open(&java).unwrap(), &r, &out).is_err());
     assert_eq!(
         kebitx_core::filesystem::all_files(&out).len(),
         written.len()
