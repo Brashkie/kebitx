@@ -345,6 +345,41 @@ fn preview_apply_and_undo_a_bedrock_pack() {
     std::fs::remove_dir_all(pack.parent().unwrap()).unwrap();
 }
 
+/// The app can be looking at one thing while it repairs another: what that keeps of the files it reads
+/// is not what a repair is judged by, nor what is there when it is undone.
+#[test]
+fn a_repair_sees_what_it_wrote_while_something_else_is_read() {
+    let pack = copy_of("atlas_pack", "bedrock-kept");
+    let path = pack.to_string_lossy().to_string();
+    let file = pack.join("textures/terrain_texture.json");
+    let original = std::fs::read(&file).unwrap();
+    // others start and end all the while, and one stays: it has read the file, and the folder
+    let over = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !over.load(std::sync::atomic::Ordering::Relaxed) {
+                let _kept = kebitx_core::snapshot::Kept::now();
+                let _ = kebitx_core::snapshot::read(&file);
+                let _ = kebitx_core::filesystem::all_files(&pack);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        });
+        let repaired = std::panic::catch_unwind(|| {
+            for _ in 0..20 {
+                let preview = plan(&path);
+                let done = apply(&path, &string_of(&preview, "fingerprint"));
+                assert_eq!(string_of(&done, "kind"), "Repair kept", "{done:?}");
+                let undone = undo(&string_of(&done, "backup"));
+                assert_eq!(string_of(&undone, "kind"), "Repair undone", "{undone:?}");
+                assert_eq!(std::fs::read(&file).unwrap(), original);
+            }
+        });
+        over.store(true, std::sync::atomic::Ordering::Relaxed);
+        repaired.unwrap_or_else(|e| std::panic::resume_unwind(e));
+    });
+    std::fs::remove_dir_all(pack.parent().unwrap()).unwrap();
+}
+
 #[test]
 fn a_mods_folder_loses_its_duplicate_and_gets_it_back() {
     let base = std::env::temp_dir().join(format!("kebitx-ffi-mods-{}", std::process::id()));

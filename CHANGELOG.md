@@ -52,6 +52,11 @@ The whole engine, faster, with what it writes and what it reports the same, byte
 - With `--features native`, the compressor is in C (`native/c/deflate.c`), the same steps and the same bytes: Rust, C and
   Zig were measured on what two conversions compress, and C and Zig tied, a tenth ahead of Rust.
 
+### Fixed
+
+- A repair made while the app was reading something else could be judged by the files as they were before it, and be rolled back
+  though it was right. What writes files says so now, and nothing read before it is used after.
+
 ### Removed
 
 - **The Zig kernel for PNG unfiltering**, since 2.3.0: kebitx's Rust is now as fast (1 777 MB/s against 1 757). The native

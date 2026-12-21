@@ -773,7 +773,7 @@ as the specification allows; 41 of Bedrock's own textures needed one or the othe
 the game's PNGs, those 41 included, it gives the same RGBA pixels as javax.imageio, the JDK's
 own decoder.
 
-`cargo test --workspace` shows 410 green (in the pure and the native build) (plus the Zig consumer's own `zig build test`), among them the core's fixture tests, the repair tests, the migration tests and the builder's
+`cargo test --workspace` shows 411 green (in the pure and the native build) (plus the Zig consumer's own `zig build test`), among them the core's fixture tests, the repair tests, the migration tests and the builder's
 end-to-end tests (a real filter program, every export target, the safety rule). Fixture tests use an **empty** vanilla
 catalog, or a fake install built from `fixtures/fake_install`, so their verdict does not
 depend on which Minecraft is installed on the machine. That is also why `horse_pack_broken` is

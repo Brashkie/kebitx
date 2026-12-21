@@ -327,6 +327,8 @@ pub fn convert_pack(
             return Err(ConvertError::Exists(folder.to_path_buf()));
         }
     }
+    // the new pack is analysed once it is written
+    let _changing = kebitx_core::snapshot::Changing::now();
     let outcome = pack_into(source, resource, behavior, go);
     if outcome.is_err() {
         // neither was there before: all that is in them was written here

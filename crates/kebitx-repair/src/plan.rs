@@ -73,6 +73,8 @@ pub struct Plan {
 }
 
 pub fn plan(root: &Path, catalog: &VanillaCatalog, fixes: &[Fix]) -> Plan {
+    // what is to be written is worked out from the files as they are, and not as someone kept them
+    let _changing = kebitx_core::snapshot::Changing::now();
     let l = layout(root);
     let mut changes = Vec::new();
 

@@ -24,6 +24,8 @@ pub struct Applied {
 /// Apply `plan` to the world or pack at `root`. Errors leave the files as they
 /// were (anything already written is restored from the backup).
 pub fn apply(root: &Path, plan: &Plan, catalog: &VanillaCatalog) -> Result<Applied, String> {
+    // what it reads is what it wrote, whatever else is being looked at
+    let _changing = kebitx_core::snapshot::Changing::now();
     if plan.changes.is_empty() {
         return Err("nothing to repair".into());
     }
@@ -196,6 +198,7 @@ pub fn write_index(backup: &Path, root: &Path, entries: &[(String, &str)]) -> Re
 /// Put every file of a backup back where it was: edited files get their
 /// original bytes, deleted files are recreated.
 pub fn restore(backup: &Path) -> Result<usize, String> {
+    let _changing = kebitx_core::snapshot::Changing::now();
     let src =
         fs::read_to_string(backup.join(INDEX)).map_err(|e| format!("{}: {e}", backup.display()))?;
     let index = json::parse(&src).map_err(|e| format!("{INDEX}: {}", e.msg))?;

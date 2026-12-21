@@ -55,6 +55,8 @@ fn planned(root: &Path, only: Option<&str>) -> Planned {
     if !root.is_dir() {
         return Planned::Unsupported(tr("Not a folder."));
     }
+    // from the files as they are now, and not as someone who looks at them kept them
+    let _changing = kebitx_core::snapshot::Changing::now();
     let catalog = Arc::new(VanillaCatalog::discover().unwrap_or_else(VanillaCatalog::empty));
     let mut plan = match only {
         None => kebitx_repair::plan(root, &catalog, &[Fix::Case]),

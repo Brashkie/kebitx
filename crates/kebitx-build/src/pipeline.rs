@@ -59,6 +59,8 @@ pub fn build(
     opts: &BuildOptions,
     catalog: &VanillaCatalog,
 ) -> Result<BuildReport, BuildError> {
+    // filters write files between steps, and the next step reads them
+    let _changing = kebitx_core::snapshot::Changing::now();
     let mut report = BuildReport {
         work: project.root.join(".kebitx").join("tmp"),
         ..Default::default()
